@@ -16,6 +16,7 @@ from ukc import CATEGORIES, NO_DATA_COLOR, BathyGrid
 DATA = os.getenv("DATA_DIR", "/app/data")
 SHIPS_CSV = os.getenv("CSV_PATH", f"{DATA}/ship_to_daftvalues.csv")
 CONTOURS_JSON = f"{DATA}/contours.json"
+WAVES_CSV = f"{DATA}/wave_interpolated.csv"
 GRID_NPY, GRID_META = f"{DATA}/bathy_grid.npy", f"{DATA}/bathy_grid.json"
 HERE = Path(__file__).parent
 
@@ -62,6 +63,21 @@ def load_contours(path):
                       "geometry": {"type": "LineString", "coordinates": line["path"]},
                       "properties": {"depth": line["depth"], "color": f"#{r:02x}{g:02x}{b:02x}"}})
     return {"type": "FeatureCollection", "features": feats}
+
+
+@st.cache_data
+def load_waves(path):
+    """Compact [lat, lon, speed, direction] rows (~250 KB as JSON) for the animated wave arcs."""
+    df = pd.read_csv(path, usecols=["latitude", "longitude", "stokes_speed", "stokes_direction"]).dropna()
+    df = df[df["stokes_speed"] > 0]
+    return [[round(a, 4), round(o, 4), round(s, 4), round(d, 1)] for a, o, s, d in
+            zip(df["latitude"], df["longitude"], df["stokes_speed"], df["stokes_direction"])]
+
+
+def wave_layer(show):
+    if show and os.path.exists(WAVES_CSV):
+        return load_waves(WAVES_CSV)
+    return None
 
 
 # Categories for the browser; infinite ends become large numbers for JSON
@@ -116,7 +132,8 @@ def box_feature(box):
 
 def render_map(template_name, payload, height=900):
     template = (HERE / template_name).read_text()
-    html = template.replace("__DATA__", json.dumps(payload).replace("</", "<\\/"))
+    html = template.replace("__WAVE_LAYER__", (HERE / "wave_layer.html").read_text())
+    html = html.replace("__DATA__", json.dumps(payload, separators=(",", ":")).replace("</", "<\\/"))
     components.html(html, height=height)
 
 

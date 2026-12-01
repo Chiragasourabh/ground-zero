@@ -1,0 +1,160 @@
+<script>
+// Animated wave-drift arcs on a canvas. Needs `map` and `D.waves` = [[lat, lon, speed m/s, direction deg], ...]
+(function () {
+  if (!D.waves || !D.waves.length) return;
+  const PX_PER_MS = 130;                      // on-screen drift (px/s) per m/s of wave speed: 0.1 m/s moves 13 px/s
+  const MIN_PX_PER_S = 1.5;                   // floor so the slowest points still visibly creep
+  const ARC_RADIUS = 12, ARC_ANGLE = Math.PI / 3, ARC_WIDTH = 1.8;
+  const MIN_LIFETIME = 5, MAX_LIFETIME = 8;
+  const MAX_OPACITY = 1, FADE_IN = 0.25, FADE_OUT = 0.35;
+  const EARTH_RADIUS = 6371000, DEG = 180 / Math.PI;
+  const FRAME_INTERVAL = 1000 / 30;        // 30 fps is plenty for slow drift
+
+  const canvas = document.createElement("canvas");
+  Object.assign(canvas.style, { position: "absolute", top: "0", left: "0", pointerEvents: "none" });
+  map.getContainer().appendChild(canvas);
+  canvas.style.zIndex = 430;
+  const ctx = canvas.getContext("2d");
+  let running = true;
+  const switchable = L.Layer.extend({   // lets the layer switcher hide the canvas and stop the animation
+    onAdd() { running = true; canvas.style.display = ""; refresh(); },
+    onRemove() { running = false; canvas.style.display = "none"; ctx.clearRect(0, 0, width, height); },
+  });
+  const layer = new switchable();
+  let width = 0, height = 0;
+
+  function resize() {
+    const size = map.getSize(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = size.x; height = size.y;
+    canvas.width = width * dpr; canvas.height = height * dpr;
+    canvas.style.width = width + "px"; canvas.style.height = height + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (running) refresh();
+  }
+
+  const smoothstep = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+
+  // One pre-rendered tapered arc, reused for every particle
+  const SPRITE = 96, SCALE = 3, sprite = document.createElement("canvas");
+  sprite.width = sprite.height = SPRITE;
+  (function () {
+    const s = sprite.getContext("2d"), c = SPRITE / 2, n = 40;
+    const a0 = -Math.PI / 2 - ARC_ANGLE / 2, a1 = -Math.PI / 2 + ARC_ANGLE / 2;
+    s.lineCap = "round";
+    for (let i = 0; i < n; i++) {
+      const taper = Math.sin(Math.PI * (i + 0.5) / n);
+      s.strokeStyle = `rgba(255, 255, 255, ${Math.pow(taper, 0.3)})`;
+      s.lineWidth = Math.max(0.1, ARC_WIDTH * SCALE * taper);
+      s.beginPath();
+      s.arc(c, c, ARC_RADIUS * SCALE, a0 + (a1 - a0) * i / n, a0 + (a1 - a0) * (i + 1) / n);
+      s.stroke();
+    }
+  })();
+
+  // The wave points are scattered (the interpolation step added points between the original ~9 km grid), far sparser
+  // than the screen at ship-level zoom. So arcs are seeded on a jittered geographic lattice sized in screen pixels,
+  // with u/v interpolated (inverse-distance weighted) from the nearby points.
+  const CELL = 0.05, RADIUS = 0.1;           // bucket size and search radius, in degrees
+  const buckets = new Map();
+  const bkey = (i, j) => i * 100003 + j;
+  for (const p of D.waves) {
+    const th = p[3] / DEG, k = bkey(Math.floor(p[0] / CELL), Math.floor(p[1] / CELL));
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push([p[0], p[1], p[2] * Math.sin(th), p[2] * Math.cos(th)]);   // lat, lon, u east, v north
+  }
+  // Wave u/v at a spot. strict: null unless sea points surround it on all four sides (keeps arcs off land);
+  // otherwise null only when no point lies within RADIUS (used for click readouts)
+  function sample(lat, lon, strict = true) {
+    const cosLat = Math.cos(lat / DEG), i0 = Math.floor(lat / CELL), j0 = Math.floor(lon / CELL), reach = Math.ceil(RADIUS / CELL);
+    let u = 0, v = 0, w = 0, quad = 0;
+    for (let i = i0 - reach; i <= i0 + reach; i++) for (let j = j0 - reach; j <= j0 + reach; j++) {
+      const list = buckets.get(bkey(i, j));
+      if (!list) continue;
+      for (const q of list) {
+        const dy = q[0] - lat, dx = (q[1] - lon) * cosLat, d2 = dx * dx + dy * dy;
+        if (d2 > RADIUS * RADIUS) continue;
+        quad |= 1 << ((dy >= 0 ? 2 : 0) | (dx >= 0 ? 1 : 0));
+        const k = 1 / (d2 + 1e-6);
+        u += q[2] * k; v += q[3] * k; w += k;
+      }
+    }
+    return (strict ? quad === 15 : w > 0) ? [u / w, v / w] : null;
+  }
+  const hash = (i, j, k) => {
+    let x = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(k, 1274126177);
+    x = Math.imul(x ^ (x >>> 13), 1274126177);
+    return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+  };
+
+  const SPACING_PX = 20;
+  let visible = [];
+  function refresh() {
+    visible = [];
+    if (!width || !running) return;
+    const b = map.getBounds().pad(0.1);
+    const dLon = SPACING_PX * 360 / (256 * Math.pow(2, map.getZoom()));
+    const dLat = dLon * Math.cos(b.getCenter().lat / DEG);
+    for (let i = Math.floor(b.getSouth() / dLat); i <= Math.ceil(b.getNorth() / dLat); i++) {
+      for (let j = Math.floor(b.getWest() / dLon); j <= Math.ceil(b.getEast() / dLon); j++) {
+        const lat = (i + hash(i, j, 1)) * dLat, lon = (j + hash(i, j, 2)) * dLon;
+        const uv = sample(lat, lon);
+        if (!uv) continue;
+        const speed = Math.hypot(uv[0], uv[1]);
+        if (speed === 0) continue;
+        const dir = Math.atan2(uv[0], uv[1]);
+        const a = map.latLngToContainerPoint([lat, lon]);
+        // Web Mercator is conformal: screen x is east and screen y is south, so no second projection is needed
+        const pps = Math.max(MIN_PX_PER_S, speed * PX_PER_MS);
+        const life = MIN_LIFETIME + hash(i, j, 3) * (MAX_LIFETIME - MIN_LIFETIME);
+        const vx = uv[0] / speed * pps, vy = -uv[1] / speed * pps;
+        const end = map.containerPointToLatLng([a.x + vx * life, a.y + vy * life]);
+        if (!sample(end.lat, end.lng)) continue;   // would drift onto land before fading out
+        visible.push({ x: a.x, y: a.y, vx, vy, dir, life,
+                       offset: hash(i, j, 4) * life, size: (SPRITE / SCALE) * (0.8 + hash(i, j, 5) * 0.4) });
+      }
+    }
+  }
+  const COMPASS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+  map.on("click", e => {
+    if (!running) return;
+    const uv = sample(e.latlng.lat, e.latlng.lng, false);
+    let html;
+    if (!uv) html = "<b>Waves</b><br>No wave data here";
+    else {
+      const speed = Math.hypot(uv[0], uv[1]), dir = (Math.atan2(uv[0], uv[1]) * DEG + 360) % 360;
+      html = `<b>Wave drift (Stokes)</b><br>Speed: <b>${speed.toFixed(3)} m/s</b> (${(speed * 1.944).toFixed(2)} kn)<br>` +
+             `Direction: <b>${dir.toFixed(0)}°</b> ${COMPASS[Math.round(dir / 22.5) % 16]} <span style="color:#5B7385">(heading towards)</span>`;
+    }
+    L.popup({ closeButton: false, offset: [0, -2] }).setLatLng(e.latlng).setContent(html).openOn(map);
+  });
+  let pending = false;
+  const schedule = () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; refresh(); }); } };
+  map.on("resize", resize);
+  map.on("move zoom", schedule);
+  resize();
+
+  const start = performance.now();
+  let last = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (!running || now - last < FRAME_INTERVAL) return;
+    last = now - ((now - last) % FRAME_INTERVAL);
+    ctx.clearRect(0, 0, width, height);
+    const elapsed = (now - start) / 1000;
+    for (const p of visible) {
+      const age = (elapsed + p.offset) % p.life, prog = age / p.life;
+      const alpha = MAX_OPACITY * smoothstep(prog / FADE_IN) * smoothstep((1 - prog) / FADE_OUT);
+      if (alpha < 0.02) continue;
+      const t = age, size = p.size * (0.9 + prog * 0.2);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(p.x + p.vx * t, p.y + p.vy * t);
+      ctx.rotate(p.dir);
+      ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
+      ctx.restore();
+    }
+  }
+  requestAnimationFrame(frame);
+  if (typeof overlays !== "undefined") { overlays["Wave drift"] = layer; layer.addTo(map); }
+})();
+</script>
