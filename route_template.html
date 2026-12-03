@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script>__WAVE_LAYER__</script>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
   :root { --ink:#0D2B45; --paper:#F3F7F9; --rule:#C9D6DF; --sea:#2E6F95; }
@@ -159,18 +158,12 @@ try {
 if (!restored) map.fitBounds(bbox(D.fitBounds), { paddingTopLeft: [40, 40], paddingBottomRight: [D.game ? 360 : 40, 40], animate: false });
 map.setMinZoom(Math.max(0, map.getBoundsZoom(limit, true) - 0.25));
 map.on("moveend", () => {
-  try { window.name = JSON.stringify({ key: D.viewKey, center: map.getCenter(), zoom: map.getZoom() }); } catch (e) {}
+  try { window.name = JSON.stringify({ ...JSON.parse(window.name || "{}"), key: D.viewKey, center: map.getCenter(), zoom: map.getZoom() }); } catch (e) {}
 });
-
-// ---------- Waves: particles that drift the way the waves travel (wave_layer.js) ----------
-const waveAt = D.waves ? addWaveLayer(map, D.waves, { bottom: 60 }) : () => null;
 
 // ---------- Coordinates readout and click-to-read ----------
 const coordsEl = document.getElementById("coords");
-map.on("mousemove", e => {
-  const wv = waveAt(e.latlng.lat, e.latlng.lng);
-  coordsEl.textContent = `${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}` + (wv ? ` · waves ${waveText(wv)}` : "");
-});
+map.on("mousemove", e => { coordsEl.textContent = `${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`; });
 // Streamlit can't read values back from this map, so a picked point goes into the page URL
 // (?start=lon,lat&dest=lon,lat&ship=id) and the app reloads with it. Both ends are written so the other stays put.
 function pickVoyage(which, lonlat) {
@@ -199,11 +192,12 @@ map.on("click", e => {
 });
 
 // ---------- Layers ----------
+const overlays = {};   // name -> layer, shown in the layer switcher
 if (D.showAreas && D.image) {
-  L.imageOverlay(D.image.url, D.image.bounds, { opacity: D.opacity, className: "area-img", interactive: false }).addTo(map);
+  overlays["Sailable area"] = L.imageOverlay(D.image.url, D.image.bounds, { opacity: D.opacity, className: "area-img", interactive: false }).addTo(map);
 }
 if (D.contours) {
-  L.geoJSON(D.contours, {
+  overlays["Bathymetry contours"] = L.geoJSON(D.contours, {
     style: f => ({ color: f.properties.color, weight: 1, opacity: 0.7 }),
     onEachFeature: (f, layer) => layer.bindTooltip(`<b>Depth contour:</b> ${fmt(f.properties.depth)} m`, { sticky: true }),
   }).addTo(map);
@@ -257,12 +251,13 @@ if (D.route) {
 // Other ships
 if (D.ships) {
   const shipRenderer = L.canvas({ pane: "marks" });
+  const shipLayer = overlays["Other ships"] = L.layerGroup().addTo(map);
   D.ships.forEach(s => {
     L.circleMarker(ll(s.lon, s.lat), { renderer: shipRenderer, pane: "marks", radius: 4,
       color: "#FFFFFF", weight: 1, fillColor: "#5B7385", fillOpacity: 0.9 })
       .bindTooltip(`<b>id_ano:</b> ${s.id}<br><b>Statut de navigation:</b> ${s.statut}<br>
         <b>Tirant d'eau:</b> ${fmt(s.draft, 2)} m`, { direction: "top" })
-      .addTo(map);
+      .addTo(shipLayer);
   });
 }
 
@@ -815,6 +810,22 @@ let gameMode = "idle";  // idle | plot | voyage | done
   window.addEventListener("blur", () => keys.clear());
 
   render();
+})();
+</script>
+__WAVE_LAYER__
+<script>
+// Layer switcher: toggles instantly in the browser (no rerun). Choices survive reruns via window.name.
+(function () {
+  if (typeof overlays === "undefined" || !Object.keys(overlays).length) return;
+  let hidden = [];
+  try { hidden = JSON.parse(window.name || "{}").hidden || []; } catch (e) {}
+  for (const [name, layer] of Object.entries(overlays)) if (hidden.includes(name)) map.removeLayer(layer);
+  L.control.layers(null, overlays, { collapsed: false, position: "topright" }).addTo(map);
+  const save = () => {
+    const off = Object.keys(overlays).filter(n => !map.hasLayer(overlays[n]));
+    try { window.name = JSON.stringify({ ...JSON.parse(window.name || "{}"), hidden: off }); } catch (e) {}
+  };
+  map.on("overlayadd overlayremove", save);
 })();
 </script>
 </body>
