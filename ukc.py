@@ -36,6 +36,11 @@ def classify(ukc):
     return np.where(np.isnan(ukc), -1, idx)
 
 
+def classify_depth(h, draft):
+    """Category index per cell for water depth h (m) at the given draft; -1 where dry or no data."""
+    return classify(np.where(h > 0, ukc_percent(h, draft), np.nan))
+
+
 def barrass_squat(cb, speed_kn, confined=False):
     """Barrass max squat (m): Cb * V^2 / 100 in open water, / 50 in a confined channel."""
     return cb * speed_kn ** 2 / (50.0 if confined else 100.0)

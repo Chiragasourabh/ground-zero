@@ -27,14 +27,8 @@ MAX_CELLS = 400_000  # corridor grid size; bigger corridors are thinned to this
 
 BANDS = [  # by confidence, best first
     {"name": "Confident", "min": 70, "color": "#2E7D32"},
-    {"name": "Take care", "min": 40, "color": "#F9A825"},
+    {"name": "Status", "min": 40, "color": "#F9A825"},
     {"name": "Caution", "min": 0, "color": "#C62828"},
-]
-AREAS = [  # navigability overlay classes 1..4
-    {"name": "Sailable, reachable from start", "color": "#4DB6AC"},
-    {"name": "Sailable, but cut off from start", "color": "#B0BEC5"},
-    {"name": "Deep enough, too close to shallows", "color": "#FFB74D"},
-    {"name": "Too shallow for this draft", "color": "#EF5350"},
 ]
 RISK_BY_CATEGORY = np.array([3.0, 1.5, 0.6, 0.15, 0.0])  # critical .. deep
 
@@ -137,11 +131,9 @@ def plan_route(grid, src, dst, *, water_level, teff, beam, width_factor, side_ma
     clearance = np.maximum(ndimage.distance_transform_edt(depth_ok, sampling=(cy, cx)) - half_cell, 0)
     nav = depth_ok & (clearance >= clear_need)
 
-    out = {"box": box, "win": {k: win[k] for k in ("w", "s", "e", "n", "cell", "stride")},
-           "clear_need": clear_need, "cell_m": min(cy, cx)}
+    out = {"box": box, "clear_need": clear_need, "cell_m": min(cy, cx)}
 
     if not nav.any():
-        out["classes"] = _classes(h, depth_ok, nav, np.zeros_like(nav))
         out["error"] = "No water in the corridor is deep and wide enough for this ship."
         return out
 
@@ -177,12 +169,10 @@ def plan_route(grid, src, dst, *, water_level, teff, beam, width_factor, side_ma
     s_idx = snaps[0]["cell"][0] * nx + snaps[0]["cell"][1]
     d_idx = snaps[1]["cell"][0] * nx + snaps[1]["cell"][1]
     dist, pred = dijkstra(graph, directed=False, indices=s_idx, return_predecessors=True)
-    reachable = np.isfinite(dist).reshape(ny, nx)
-    out["classes"] = _classes(h, depth_ok, nav, reachable)
 
     if not np.isfinite(dist[d_idx]):
         out["error"] = ("No safe connection: the destination can't be reached through water that is "
-                        "deep and wide enough. The teal area shows where the ship can go from the start.")
+                        "deep and wide enough.")
         return out
 
     path, k = [], d_idx
@@ -260,15 +250,6 @@ def plan_route(grid, src, dst, *, water_level, teff, beam, width_factor, side_ma
         "min_h": float(np.nanmin([s[2] for s in samples])),
     })
     return out
-
-
-def _classes(h, depth_ok, nav, reachable):
-    c = np.zeros(h.shape, dtype=np.uint8)            # 0 = dry or no data
-    c[(h > 0) & ~depth_ok] = 4
-    c[depth_ok & ~nav] = 3
-    c[nav & ~reachable] = 2
-    c[nav & reachable] = 1
-    return c
 
 
 def _merge_short_runs(bands, min_len):

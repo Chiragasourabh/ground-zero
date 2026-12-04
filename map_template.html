@@ -6,44 +6,99 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-  :root { --ink:#0D2B45; --paper:#F3F7F9; --rule:#C9D6DF; --sea:#2E6F95; }
+  :root { --ink:#0D2B45; --paper:#F3F7F9; --rule:#C9D6DF; --sea:#2E6F95; --sub:#3C566B; --muted:#5B7385;
+          --faint:#9FB3C2; --card:#FFFFFF; --track:#E2EAF0; --bg:#DCE8EE; --bad:#C62828; --line:#0D2B45; }
+  /* Night mode (the moon button by the zoom buttons): dark panels, the base map inverted, ink lines light.
+     UKC, contour and ship colours stay as they are, so they mean the same at night. */
+  body.night { color-scheme:dark; --ink:#E3ECF2; --paper:#14212C; --rule:#2C3E4E; --sea:#7DB6D9; --sub:#B4C4D0;
+               --muted:#8CA2B2; --faint:#4F6578; --card:#1C2D3B; --track:#2C3E4E; --bg:#0D1720; --bad:#F07167; --line:#E3ECF2; }
   html, body, #map { margin:0; height:100%; width:100%; }
   body, .leaflet-container { font-family: Barlow, "Segoe UI", Roboto, Arial, sans-serif; color:var(--ink); }
-  .leaflet-container { background:#DCE8EE; }
+  .leaflet-container { background:var(--bg); }
   .ukc-img { image-rendering: pixelated; image-rendering: crisp-edges; }
+  /* Only drawn shapes catch the mouse. A canvas or SVG layer covers the whole map, so the topmost one would
+     hide the hover readout and every tooltip below it. Leaflet gives interactive SVG shapes their own pointer
+     events, so lines and dots with a tooltip are drawn in SVG and canvases are only for decoration. */
+  .leaflet-pane > svg, .leaflet-pane > canvas { pointer-events:none; }
 
   .panel { position:absolute; z-index:1000; background:var(--paper); border:1px solid var(--rule);
            border-radius:6px; box-shadow:0 2px 10px rgba(13,43,69,.18); }
 
-  /* Ship readout: the one bold element */
-  #readout { top:12px; left:12px; padding:10px 14px 12px; min-width:220px; border-left:6px solid var(--cat,#9E9E9E); }
-  #readout .ship { font-size:13px; font-weight:500; color:var(--sea); }
+  /* Top-left column: the readout, the one bold element, and any panel a page adds below it */
+  #left { position:absolute; z-index:1000; top:12px; left:12px; max-height:calc(100% - 70px);
+          display:flex; flex-direction:column; align-items:flex-start; gap:10px; pointer-events:none; }
+  #left > .panel { position:static; pointer-events:auto; }
+  /* Floating panels: dragged by their head, which is all that shows when minimised; the body scrolls */
+  .float { display:flex; flex-direction:column; min-height:0; }
+  .float[hidden] { display:none; }
+  #left > .float.moved { position:absolute; max-height:calc(100vh - 24px); }   /* out of the column's flow */
+  .float > .head { display:flex; align-items:center; gap:6px; padding:6px 4px 2px 12px; font-size:13px;
+                   font-weight:600; cursor:grab; user-select:none; touch-action:none; }
+  .float > .head:active { cursor:grabbing; }
+  .float .grip { color:var(--faint); font-size:12px; }
+  .float .label { flex:1; min-width:0; }
+  .float .sum { display:none; font-weight:500; }
+  .float.min .sum { display:inline; }
+  .float .tog { border:0; background:none; color:var(--muted); font:inherit; font-size:16px; line-height:1;
+                padding:2px 7px; border-radius:4px; cursor:pointer; }
+  .float .tog:hover { background:var(--track); }
+  .float > .body { padding:0 14px 12px; overflow-y:auto; min-height:0; }
+  .float.min > .body { display:none; }
+  .float.min > .head { padding-bottom:6px; }
+  #readout { min-width:220px; max-width:300px; border-left:6px solid var(--cat,#9E9E9E); }
+  #readout .label { font-weight:500; color:var(--sea); }
   #readout .big  { font-size:34px; font-weight:600; line-height:1.05; margin:2px 0; font-variant-numeric:tabular-nums; }
   #readout .cat  { font-size:15px; font-weight:600; }
-  #readout .sub  { font-size:12.5px; margin-top:6px; line-height:1.45; color:#3C566B; font-variant-numeric:tabular-nums; }
+  #readout .sub  { font-size:12.5px; margin-top:6px; line-height:1.45; color:var(--sub); font-variant-numeric:tabular-nums; }
+  #readout.err .big { font-size:20px; }
 
   #legend { bottom:28px; right:12px; padding:10px 12px; width:250px; font-size:12.5px; }
+  #legend:empty { display:none; }
+  #legend section + section { margin-top:10px; }
   #legend .title { font-weight:600; font-size:13.5px; margin-bottom:6px; }
   .row { display:grid; grid-template-columns:14px 1fr 64px 40px; align-items:center; gap:8px; margin:4px 0; }
-  .sw  { width:14px; height:14px; border-radius:3px; }
-  .rng { color:#5B7385; font-size:11.5px; }
-  .bar { height:6px; background:#E2EAF0; border-radius:3px; overflow:hidden; }
+  .sw  { width:14px; height:14px; border-radius:3px; flex:none; }
+  .rng { color:var(--muted); font-size:11.5px; }
+  .bar { height:6px; background:var(--track); border-radius:3px; overflow:hidden; }
   .bar > div { height:100%; }
   .pct { text-align:right; font-variant-numeric:tabular-nums; }
-  #legend .foot { margin-top:6px; color:#5B7385; font-size:11.5px; }
+  #legend .foot { margin-top:6px; color:var(--muted); font-size:11.5px; }
 
   .leaflet-control-layers { font-family:inherit; font-size:12.5px; color:var(--ink); background:var(--paper); border:1px solid var(--rule); border-radius:6px; box-shadow:0 2px 10px rgba(13,43,69,.18); padding:4px 8px; }
-  .leaflet-tooltip { font-family:inherit; font-size:12.5px; color:var(--ink); line-height:1.45; }
-  .leaflet-tooltip b { font-weight:600; }
+  .leaflet-tooltip, .leaflet-popup-content { font-family:inherit; font-size:12.5px; color:var(--ink); line-height:1.45; }
+  .leaflet-tooltip b, .leaflet-popup-content b { font-weight:600; }
+  .part + .part { margin-top:6px; padding-top:6px; border-top:1px solid var(--rule); }
   .tag { display:inline-flex; align-items:center; gap:6px; font-weight:600; margin-top:2px; }
   .tag i { width:11px; height:11px; border-radius:2px; display:inline-block; }
+
+  /* The night button sits on the zoom buttons' row, to their left */
+  .leaflet-right .night-toggle { clear:none; margin-right:6px; }
+  .night-toggle a { display:flex; align-items:center; justify-content:center; }
+  .night-toggle .sun, body.night .night-toggle .moon { display:none; }
+  body.night .night-toggle .sun { display:block; }
+  /* Leaflet's own white controls, tooltips and popups, at night */
+  body.night .leaflet-tile-pane { filter:invert(1) hue-rotate(180deg) brightness(.95) contrast(.9); }
+  body.night .leaflet-bar a { background-color:var(--paper); color:var(--ink); border-bottom-color:var(--rule); }
+  body.night .leaflet-bar a:hover, body.night .leaflet-bar a:focus { background-color:var(--card); }
+  body.night .leaflet-bar a.leaflet-disabled { background-color:var(--paper); color:var(--faint); }
+  body.night .leaflet-tooltip { background:var(--paper); border-color:var(--rule); box-shadow:0 1px 4px rgba(0,0,0,.6); }
+  body.night .leaflet-tooltip-top:before { border-top-color:var(--paper); }
+  body.night .leaflet-tooltip-bottom:before { border-bottom-color:var(--paper); }
+  body.night .leaflet-tooltip-left:before { border-left-color:var(--paper); }
+  body.night .leaflet-tooltip-right:before { border-right-color:var(--paper); }
+  body.night .leaflet-popup-content-wrapper, body.night .leaflet-popup-tip { background:var(--paper); color:var(--ink); }
+  body.night .leaflet-control-scale-line { background:rgba(20,33,44,.8); color:var(--ink); border-color:var(--muted); text-shadow:none; }
+  body.night .leaflet-control-attribution { background:rgba(20,33,44,.8); color:var(--muted); }
+  body.night .leaflet-control-attribution a { color:var(--sea); }
 </style>
 </head>
 <body>
 <div id="map"></div>
-<div id="readout" class="panel"></div>
+<div id="left"></div>
 <div id="legend" class="panel"></div>
 <script>
+// The map both pages share: UKC colours, contours, analysis area, ships coloured by UKC, the hover
+// readout, the legend and the layer switcher. Wave drift and a page's own layers are added below.
 const D = __DATA__;
 
 function catOf(u) {
@@ -55,23 +110,96 @@ const fmt = (v, d = 1) => (v === null || v === undefined || isNaN(v)) ? "n/a" : 
 const ll = (lon, lat) => L.latLng(lat, lon);
 const bbox = b => L.latLngBounds(ll(b[0][0], b[0][1]), ll(b[1][0], b[1][1]));
 
-// ---------- Readout ----------
+// Hover readouts are stacked from parts with a rule between them. A layer that has something to say about
+// a spot (wave drift) pushes a function (latlng, afloat) => HTML or null; afloat means the spot is a ship's.
+const hoverParts = [];
+const hoverAt = (latlng, afloat) => hoverParts.map(part => part(latlng, afloat));
+const stack = parts => parts.filter(Boolean).map(p => `<div class="part">${p}</div>`).join("");
+
+// ---------- Night mode: once chosen with the button it is kept in this browser; until then it follows the
+// app's light or dark theme. Set before anything is drawn, so the page never flashes light. ----------
+const NIGHT_KEY = "groundzero-night";
+let night = (function () {
+  try { const v = localStorage.getItem(NIGHT_KEY); if (v !== null) return v === "1"; } catch (e) {}
+  try {   // this frame shares the app page's origin, so it can read the app's background
+    const bg = getComputedStyle(window.parent.document.querySelector(".stApp")).backgroundColor;
+    const [r, g, b, a = 1] = bg.match(/[\d.]+/g).map(Number);
+    if (a > 0) return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+  } catch (e) {}
+  return matchMedia("(prefers-color-scheme: dark)").matches;
+})();
+document.body.classList.toggle("night", night);
+
+// ---------- Floating panels, top left: drag one by its head anywhere over the map, or minimise it to the
+// head. Where each one sits and whether it is minimised survive reruns, like the view. ----------
+function floatingPanel(id) {
+  const el = document.getElementById("left").appendChild(document.createElement("div"));
+  el.id = id;
+  el.className = "panel float";
+  el.hidden = true;
+  el.innerHTML = `<div class="head"><span class="grip" title="Drag to move">⠿</span><span class="label"></span>
+    <button class="tog"></button></div><div class="body"></div>`;
+  const head = el.firstElementChild, tog = head.querySelector(".tog");
+  let state = {};
+  try { state = (JSON.parse(window.name || "{}").panels || {})[id] || {}; } catch (e) {}
+  const save = () => {
+    try { const v = JSON.parse(window.name || "{}"); window.name = JSON.stringify({ ...v, panels: { ...v.panels, [id]: state } }); } catch (e) {}
+  };
+  // x, y: top-left corner in the frame, kept so the head stays on screen. The panel stays in the column (moving
+  // it elsewhere in the page would drop the pointer capture mid-drag), positioned against it.
+  function place(x, y) {
+    el.classList.add("moved");
+    const column = el.parentElement.getBoundingClientRect();
+    state.x = Math.round(Math.max(0, Math.min(x, innerWidth - el.offsetWidth)));
+    state.y = Math.round(Math.max(0, Math.min(y, innerHeight - head.offsetHeight)));
+    el.style.left = state.x - column.left + "px";
+    el.style.top = state.y - column.top + "px";
+  }
+  function minimise(on) {
+    el.classList.toggle("min", on);
+    tog.textContent = on ? "+" : "–";
+    tog.title = on ? "Restore" : "Minimise";
+  }
+  tog.addEventListener("click", () => { state.min = !el.classList.contains("min"); minimise(state.min); save(); });
+  head.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || e.target === tog) return;
+    const r = el.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    const move = ev => place(ev.clientX - dx, ev.clientY - dy);
+    head.setPointerCapture(e.pointerId);
+    head.addEventListener("pointermove", move);
+    head.addEventListener("lostpointercapture", () => { head.removeEventListener("pointermove", move); save(); }, { once: true });
+  });
+  return {
+    el, body: el.lastElementChild,
+    // summary: shown after the label only while minimised
+    label(text, summary = "") { head.querySelector(".label").innerHTML = text + (summary ? `<span class="sum"> · ${summary}</span>` : ""); },
+    show() {
+      el.hidden = false;
+      minimise(!!state.min);
+      if (state.x !== undefined) place(state.x, state.y);
+    },
+  };
+}
+
+// ---------- Readout: UKC at the selected ship (Sail planning writes its own) ----------
+const readout = floatingPanel("readout");
 (function () {
-  const r = D.readout, el = document.getElementById("readout");
-  if (!r) { el.style.display = "none"; return; }
-  el.style.setProperty("--cat", r.color);
-  el.innerHTML = `
-    <div class="ship">Ship ${r.ship}</div>
-    <div class="big">${r.ukc === null ? "n/a" : fmt(r.ukc, 0) + "%"}</div>
+  const r = D.readout;
+  if (!r) return;
+  const ukc = r.ukc === null ? "n/a" : fmt(r.ukc, 0) + "%";
+  readout.el.style.setProperty("--cat", r.color);
+  readout.label(`Ship ${r.ship}`, `${ukc} ${r.category.toLowerCase()}`);
+  readout.body.innerHTML = `
+    <div class="big">${ukc}</div>
     <div class="cat">${r.category}</div>
     <div class="sub">Under-keel clearance at ship position<br>
       Water depth h ${fmt(r.h)} m, draft T ${fmt(r.teff, 2)} m</div>`;
+  readout.show();
 })();
 
-// ---------- Legend ----------
-(function () {
-  const el = document.getElementById("legend");
-  if (!D.showUkc || !D.stats) { el.style.display = "none"; return; }
+// ---------- Legend: share of water in each UKC category inside the analysis area ----------
+const legend = document.getElementById("legend");
+if (D.showUkc && D.stats) {
   const rows = D.categories.slice().reverse().map(c => {
     const p = D.stats[c.name] || 0;
     return `<div class="row"><div class="sw" style="background:${c.color}"></div>
@@ -79,15 +207,48 @@ const bbox = b => L.latLngBounds(ll(b[0][0], b[0][1]), ll(b[1][0], b[1][1]));
       <div class="bar"><div style="width:${p}%;background:${c.color}"></div></div>
       <div class="pct">${fmt(p, 0)}%</div></div>`;
   }).join("");
-  el.innerHTML = `<div class="title">UKC within analysis area</div>${rows}
-    <div class="foot">Share of wet area inside the dashed box${D.stride > 1 ? `, sampled every ${D.stride} cells` : ""}.</div>`;
-})();
+  legend.innerHTML = `<section><div class="title">UKC within analysis area</div>${rows}
+    <div class="foot">Share of wet area inside the dashed box${D.stride > 1 ? `, sampled every ${D.stride} cells` : ""}.</div></section>`;
+}
 
 // ---------- Map, locked to the data area ----------
 const limit = bbox(D.maxBounds);
 const map = L.map("map", { zoomControl: false, preferCanvas: true, zoomSnap: 0.25,
                            maxBounds: limit, maxBoundsViscosity: 1.0 });
 L.control.zoom({ position: "topright" }).addTo(map);
+
+// Night button, left of the zoom buttons (added after them, it floats beside them). Lines drawn in ink
+// (analysis area, selected ship, a page's route marks) turn light at night, whenever they are added.
+const INK = "#0D2B45", NIGHT_INK = "#E3ECF2";
+const recolor = layer => {
+  if (layer.setStyle && layer.options.color === (night ? INK : NIGHT_INK)) layer.setStyle({ color: night ? NIGHT_INK : INK });
+};
+map.on("layeradd", e => recolor(e.layer));
+L.Control.Night = L.Control.extend({
+  onAdd() {
+    const box = L.DomUtil.create("div", "leaflet-bar night-toggle"), a = L.DomUtil.create("a", "", box);
+    a.href = "#";
+    a.setAttribute("role", "button");
+    // Both icons, one shown by the CSS: the moon by day, the sun at night
+    a.innerHTML = '<svg class="moon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+      '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>' +
+      '<svg class="sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">' +
+      '<circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+    const label = () => a.setAttribute("aria-label", a.title = night ? "Light mode" : "Night mode");
+    L.DomEvent.disableClickPropagation(box);
+    L.DomEvent.on(a, "click", e => {
+      L.DomEvent.stop(e);   // as Leaflet's zoom buttons do: the map never sees this click
+      night = !night;
+      document.body.classList.toggle("night", night);
+      map.eachLayer(recolor);
+      label();
+      try { localStorage.setItem(NIGHT_KEY, night ? "1" : "0"); } catch (err) {}
+    });
+    label();
+    return box;
+  },
+});
+new L.Control.Night({ position: "topright" }).addTo(map);
 L.control.scale({ imperial: false, position: "bottomleft" }).addTo(map);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
   { maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(map);
@@ -99,29 +260,45 @@ try {
   if (v && v.key === D.viewKey) { map.setView(v.center, v.zoom, { animate: false }); restored = true; }
 } catch (e) {}
 if (!restored) map.fitBounds(bbox(D.fitBounds), { padding: [60, 60], animate: false });
-map.setMinZoom(Math.max(0, map.getBoundsZoom(limit, true) - 0.25));  // can't zoom out past the boundary
+// Zoomed out as far as it goes, the view still fits inside the data area: nothing outside it ever shows
+const fitInside = () => map.setMinZoom(map.getBoundsZoom(limit, true));
+fitInside();
+map.on("resize", fitInside);
 map.on("moveend", () => {
   try { window.name = JSON.stringify({ ...JSON.parse(window.name || "{}"), key: D.viewKey, center: map.getCenter(), zoom: map.getZoom() }); } catch (e) {}
 });
 
 // ---------- Layers ----------
 const overlays = {};   // name -> layer, shown in the layer switcher
+// UKC colours. Sail planning adds a sharper image of the analysis area (the corridor) over the whole
+// map: the coarse image gets a hole there, so its colours never show through the sharp one's dry cells.
+// The pane carries the opacity, so where the two meet (on the dashed line) they don't add up.
+map.createPane("ukc").style.zIndex = 350;   // above the base map, under the other overlays
+map.getPane("ukc").style.opacity = D.opacity;
 if (D.showUkc && D.image) {
-  const c = D.image.coords;  // [[w,n],[e,n],[e,s],[w,s]]
-  overlays["UKC colours"] = L.imageOverlay(D.image.url, L.latLngBounds(ll(c[3][0], c[3][1]), ll(c[1][0], c[1][1])),
-    { opacity: D.opacity, className: "ukc-img", interactive: false }).addTo(map);
+  const images = [D.image, D.detail].filter(Boolean).map(im =>
+    L.imageOverlay(im.url, im.bounds, { pane: "ukc", className: "ukc-img", interactive: false }));
+  overlays["UKC colours"] = L.layerGroup(images).addTo(map);
+  if (D.detail) images[0].getElement().style.clipPath = holeClip(L.latLngBounds(D.image.bounds), L.geoJSON(D.aoi).getBounds());
+}
+// CSS clip-path for an image overlay with a rectangular hole. Leaflet stretches an image evenly in Web
+// Mercator, so the hole's top and bottom are Mercator fractions of the image's height.
+function holeClip(outer, hole) {
+  const merc = lat => Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+  const pct = f => `${(100 * Math.min(1, Math.max(0, f))).toFixed(4)}%`;
+  const x = lon => pct((lon - outer.getWest()) / (outer.getEast() - outer.getWest()));
+  const y = lat => pct((merc(outer.getNorth()) - merc(lat)) / (merc(outer.getNorth()) - merc(outer.getSouth())));
+  const [w, e, n, s] = [x(hole.getWest()), x(hole.getEast()), y(hole.getNorth()), y(hole.getSouth())];
+  return `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${w} ${n}, ${e} ${n}, ${e} ${s}, ${w} ${s}, ${w} ${n})`;
 }
 
-let overFeature = false;
-const flag = (layer) => layer.on({ mouseover: () => { overFeature = true; gridTip.remove(); },
+let overFeature = false;   // the cursor is on something with its own tooltip, so the hover readout keeps quiet
+const flag = (layer) => layer.on({ mouseover: () => { overFeature = true; hoverTip.remove(); },
                                    mouseout: () => { overFeature = false; } });
 
-if (D.contours) {
-  overlays["Bathymetry contours"] = flag(L.geoJSON(D.contours, {
-    style: f => ({ color: f.properties.color, weight: 1.2, opacity: 0.85 }),
-    onEachFeature: (f, layer) => layer.bindTooltip(
-      `<b>Depth contour:</b> ${fmt(f.properties.depth)} m below datum`, { sticky: true }),
-  }).addTo(map));
+if (D.contours) {  // plain lines: hit-testing their ~2 million points would cost ~20 ms per mouse move
+  overlays["Bathymetry contours"] = L.geoJSON(D.contours, { interactive: false,
+    style: f => ({ color: f.properties.color, weight: 1.2, opacity: 0.85 }) }).addTo(map);
 }
 
 if (D.aoi) {
@@ -130,7 +307,7 @@ if (D.aoi) {
 }
 
 map.createPane("ships").style.zIndex = 450;
-const shipRenderer = L.canvas({ pane: "ships" });
+const shipRenderer = L.svg({ pane: "ships" });   // SVG so the ships' tooltips work under other panes
 function shipHtml(p) {
   return `<b>id_ano:</b> ${p.id}<br><b>Statut de navigation:</b> ${p.statut}<br>
     <b>Tirant d'eau:</b> ${fmt(p.draft, 2)} m<br><b>Water depth h:</b> ${fmt(p.h)} m<br>
@@ -145,45 +322,61 @@ if (D.ships) {
         radius: s ? 9 : 5, fillColor: f.properties.color, fillOpacity: 1,
         color: s ? "#0D2B45" : "#FFFFFF", weight: s ? 3 : 1.2 });
     },
-    onEachFeature: (f, layer) => layer.bindTooltip(shipHtml(f.properties), { direction: "top", offset: [0, -6] }),
+    onEachFeature: (f, layer) => layer.bindTooltip(() => stack([shipHtml(f.properties), ...hoverAt(layer.getLatLng(), true)]),
+      { direction: "top", offset: [0, -6] }),
   }).addTo(map));
 }
 
-// ---------- Hover over the UKC grid ----------
+// ---------- Hover: water depth and UKC under the cursor (where per-cell depths were sent), then the other parts ----------
+// Water depth (m) at the nearest cell; NaN outside the cells or without data. null when none were sent.
+const depthAt = (function (g) {
+  if (!g) return null;
+  const dm = new Int16Array(Uint8Array.from(atob(g.depth_dm), c => c.charCodeAt(0)).buffer);
+  return (lon, lat) => {
+    const ix = Math.floor((lon - g.w) / g.cell), iy = Math.floor((lat - g.s) / g.cell);
+    if (ix < 0 || iy < 0 || ix >= g.nx || iy >= g.ny) return NaN;
+    const v = dm[iy * g.nx + ix];
+    return v === -32768 ? NaN : v / 10;
+  };
+})(D.hover);
+
+function depthHtml(latlng) {
+  const h = depthAt ? depthAt(latlng.lng, latlng.lat) : NaN;
+  if (isNaN(h)) return null;
+  if (h <= 0) return `<b>Dry at this water level</b><br>h ${fmt(h)} m`;
+  const u = (h - D.teff) / D.teff * 100, c = catOf(u);
+  return `<b>Water depth h:</b> ${fmt(h)} m<br><b>UKC:</b> ${fmt(u, 0)}%<br>${c ? tag(c.color, c.name) : ""}`;
+}
+
 map.on("overlayremove", () => { overFeature = false; });   // a removed layer never fires mouseout
-const gridTip = L.tooltip({ direction: "top", offset: [0, -8] });
+const hoverTip = L.tooltip({ direction: "top", offset: [0, -8] });
 map.on("mousemove", (e) => {
-  const g = D.hover;
-  if (!g || overFeature) return;
-  const ix = Math.floor((e.latlng.lng - g.w) / g.cell), iy = Math.floor((e.latlng.lat - g.s) / g.cell);
-  const h = (ix >= 0 && iy >= 0 && ix < g.nx && iy < g.ny) ? g.h[iy * g.nx + ix] : null;
-  if (h === null) { gridTip.remove(); return; }
-  let html;
-  if (h <= 0) html = `<b>Dry at this water level</b><br>h ${fmt(h)} m`;
-  else {
-    const u = (h - D.teff) / D.teff * 100, c = catOf(u);
-    html = `<b>Water depth h:</b> ${fmt(h)} m<br><b>UKC:</b> ${fmt(u, 0)}%<br>
-      ${c ? tag(c.color, c.name) : ""}`;
-  }
-  gridTip.setLatLng(e.latlng).setContent(html);
-  if (!map.hasLayer(gridTip)) gridTip.openOn(map);
+  if (overFeature) return;
+  const html = stack([depthHtml(e.latlng), ...hoverAt(e.latlng, false)]);
+  if (!html) { hoverTip.remove(); return; }
+  hoverTip.setLatLng(e.latlng).setContent(html);
+  if (!map.hasLayer(hoverTip)) hoverTip.openOn(map);
 });
-map.on("mouseout", () => gridTip.remove());
+map.on("mouseout", () => hoverTip.remove());
 </script>
 __WAVE_LAYER__
+__PAGE_LAYER__
 <script>
-// Layer switcher: toggles instantly in the browser (no rerun). Choices survive reruns via window.name.
+// Layer switcher: toggles instantly in the browser (no rerun). Choices survive reruns via window.name,
+// including layers a page adds switched off.
 (function () {
-  if (typeof overlays === "undefined" || !Object.keys(overlays).length) return;
-  let hidden = [];
-  try { hidden = JSON.parse(window.name || "{}").hidden || []; } catch (e) {}
-  for (const [name, layer] of Object.entries(overlays)) if (hidden.includes(name)) map.removeLayer(layer);
+  if (!Object.keys(overlays).length) return;
+  let state = {};
+  try { state = JSON.parse(window.name || "{}").layers || {}; } catch (e) {}
+  for (const [name, layer] of Object.entries(overlays)) {
+    if (!(name in state)) continue;
+    if (state[name]) map.addLayer(layer); else map.removeLayer(layer);
+  }
   L.control.layers(null, overlays, { collapsed: false, position: "topright" }).addTo(map);
-  const save = () => {
-    const off = Object.keys(overlays).filter(n => !map.hasLayer(overlays[n]));
-    try { window.name = JSON.stringify({ ...JSON.parse(window.name || "{}"), hidden: off }); } catch (e) {}
-  };
-  map.on("overlayadd overlayremove", save);
+  map.on("overlayadd overlayremove", () => {
+    for (const name in overlays) state[name] = map.hasLayer(overlays[name]);
+    try { window.name = JSON.stringify({ ...JSON.parse(window.name || "{}"), layers: state }); } catch (e) {}
+  });
 })();
 </script>
 </body>

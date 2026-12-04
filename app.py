@@ -12,8 +12,10 @@ st.markdown(FULLSCREEN_CSS, unsafe_allow_html=True)
 st.logo(str(ASSETS / "logo.png"), size="large", icon_image=str(ASSETS / "icon.png"))
 
 page = st.navigation([
-    st.Page("ukc_page.py", title="UKC what-if", icon="🌊", url_path="ukc", default=True),
-    st.Page("route_page.py", title="Sail planning", icon="🧭", url_path="sail-planning"),
-    st.Page("port_page.py", title="Port view", icon="⚓", url_path="port-view"),
+    st.Page("route_page.py", title="Sail planning", icon="🧭", url_path="sail-planning", default=True),
+    # Hidden for now to keep the demo on sail planning; uncomment to bring them back. With one page
+    # there is no page menu, and Sail planning opens at the app's root URL.
+    # st.Page("ukc_page.py", title="UKC what-if", icon="🌊", url_path="ukc"),
+    # st.Page("port_page.py", title="Port view", icon="⚓", url_path="port-view"),
 ])
 page.run()

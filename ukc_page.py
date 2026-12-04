@@ -3,12 +3,9 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from common import (JS_CATEGORIES, box_feature, cat_color, cat_name, contour_layer, load_grid, wave_layer, map_limits,
-                    png_data_url, render_map, require_ships, to_web_mercator)
-from ukc import CATEGORIES, CAT_RGB, barrass_squat, box_around, classify, ukc_percent
-
-MAX_IMAGE_CELLS = 1_500_000   # UKC overlay is thinned above this
-MAX_HOVER_CELLS = 250_000     # per-cell hover values are sent only below this
+from common import (JS_CATEGORIES, box_feature, cat_color, cat_name, contour_layer, data_box, load_grid, map_limits,
+                    render_map, require_ships, ship_layer, ukc_area, wave_layer)
+from ukc import CATEGORIES, barrass_squat, box_around, classify, ukc_percent
 
 # ---------- Data ----------
 ships = require_ships()
@@ -61,90 +58,33 @@ show_ships = sb.checkbox("All ships (coloured by their own UKC)", value=True)
 
 # ---------- Calculation (only inside the bounding box) ----------
 payload = {"categories": JS_CATEGORIES, "teff": teff, "opacity": opacity, "showUkc": show_ukc,
-           "stride": 1, "image": None, "hover": None, "stats": None, "aoi": None,
-           "contours": None, "ships": None}
+           "stride": 1, "image": None, "hover": None, "stats": None}
 
 if grid is None:
     sb.warning("No bathymetry grid found. Run `docker compose run --rm --build preprocess`, then rebuild.")
-    gw, gs, ge, gn = (ships["Longitude"].min(), ships["Latitude"].min(),
-                      ships["Longitude"].max(), ships["Latitude"].max())
     z_ship = np.nan
 else:
-    gw, gs, ge, gn = grid.bounds()
     z_ship = float(grid.sample(ship["Longitude"], ship["Latitude"])[0])
 
 h_ship = water_level - z_ship  # depth stored as elevation: negative below datum
 ukc_ship = ukc_percent(h_ship, teff) if h_ship > 0 else np.nan
 cat_ship = int(classify(ukc_ship)[()])
 
-payload["maxBounds"] = map_limits(grid, ships)
-
-if whole:
-    box = (gw, gs, ge, gn)
-else:
-    box = box_around(ship["Latitude"], ship["Longitude"], radius_km)
-payload["fitBounds"] = [[box[0], box[1]], [box[2], box[3]]]
-payload["viewKey"] = f"{ship_id}|{'all' if whole else radius_km}"
-payload["aoi"] = box_feature(box)
+box = data_box(grid, ships) if whole else box_around(ship["Latitude"], ship["Longitude"], radius_km)
+payload.update(maxBounds=map_limits(grid, ships), fitBounds=[[box[0], box[1]], [box[2], box[3]]],
+               viewKey=f"{ship_id}|{'all' if whole else radius_km}", aoi=box_feature(box))
 
 min_ukc = below_target = None
-if grid is not None:
-    win = grid.window(*box, max_cells=MAX_IMAGE_CELLS)
-    if win is not None:
-        h = water_level - win["z"]
-        wet = h > 0
-        ukc = np.where(wet, ukc_percent(h, teff), np.nan)
-        cat = classify(ukc)
+area = ukc_area(grid, grid.bounds(), box, water_level, round(teff, 3)) if grid is not None else None
+if area is not None:
+    payload.update(stride=area["stride"], stats=area["stats"], hover=area["hover"],
+                   image=area["image"] if show_ukc else None)
+    if area["stats"]:
+        min_ukc = area["min_ukc"]
+        below_target = sum(area["stats"][c["name"]] for c in CATEGORIES if c["hi"] <= target)
 
-        n_wet = int(wet.sum())
-        if n_wet:
-            payload["stats"] = {c["name"]: float((cat == i).sum()) / n_wet * 100 for i, c in enumerate(CATEGORIES)}
-            min_ukc = float(np.nanmin(ukc))
-            below_target = float((ukc[wet] < target).sum()) / n_wet * 100
-
-        if show_ukc:
-            rgba = np.zeros(cat.shape + (4,), dtype=np.uint8)
-            valid = cat >= 0
-            rgba[valid, :3] = CAT_RGB[cat[valid]]
-            rgba[valid, 3] = 255
-            payload["image"] = {"url": png_data_url(to_web_mercator(np.flipud(rgba), win["s"], win["n"])),  # image row 0 = north
-                                "coords": [[win["w"], win["n"]], [win["e"], win["n"]],
-                                           [win["e"], win["s"]], [win["w"], win["s"]]]}
-            payload["stride"] = win["stride"]
-
-        if h.size <= MAX_HOVER_CELLS:
-            hv = np.round(h.astype(float), 1).ravel()
-            payload["hover"] = {"w": win["w"], "s": win["s"], "cell": win["cell"],
-                                "nx": int(h.shape[1]), "ny": int(h.shape[0]),
-                                "h": [None if np.isnan(v) else float(v) for v in hv]}
-
-# Every ship, checked against its own recorded draft (one lookup per ship)
-if grid is not None:
-    hs = water_level - grid.sample(ships["Longitude"].to_numpy(), ships["Latitude"].to_numpy())
-else:
-    hs = np.full(len(ships), np.nan)
-drafts = pd.to_numeric(ships["Tirant_d_eau"], errors="coerce").to_numpy()
-with np.errstate(invalid="ignore", divide="ignore"):
-    uk = np.where((hs > 0) & (drafts > 0), ukc_percent(hs, drafts), np.nan)
-cats = classify(uk)
-feats = []
-for i, r in ships.iterrows():
-    selected = r["id_ano"] == ship_id
-    if not show_ships and not selected:
-        continue
-    u = ukc_ship if selected else uk[i]
-    ci = cat_ship if selected else int(cats[i])
-    feats.append({"type": "Feature",
-                  "geometry": {"type": "Point", "coordinates": [float(r["Longitude"]), float(r["Latitude"])]},
-                  "properties": {"id": r["id_ano"], "statut": str(r["Statut_de_navigation"]),
-                                 "draft": float(teff if selected else drafts[i]),
-                                 "h": None if np.isnan(hs[i]) else round(float(hs[i]), 2),
-                                 "ukc": None if np.isnan(u) else round(float(u), 1),
-                                 "category": cat_name(ci), "color": cat_color(ci),
-                                 "selected": bool(selected)}})
-feats.sort(key=lambda f: f["properties"]["selected"])  # selected ship drawn last, on top
-payload["ships"] = {"type": "FeatureCollection", "features": feats}
-
+# Every ship, checked against its own recorded draft; the selected one against the draft above
+payload["ships"] = ship_layer(ships, grid, water_level, ship_id, teff, everyone=show_ships)
 payload["contours"] = contour_layer(show_contours)
 payload["waves"] = wave_layer(show_waves)
 
@@ -185,4 +125,4 @@ with results:
     st.divider()
 
 # ---------- Map ----------
-render_map("map_template.html", payload)
+render_map(payload)

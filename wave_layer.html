@@ -1,5 +1,6 @@
 <script>
-// Animated wave-drift arcs on a canvas. Needs `map` and `D.waves` = [[lat, lon, speed m/s, direction deg], ...]
+// Animated wave-drift arcs on a canvas, and wave drift in the map's hover readouts. Needs `map`,
+// `overlays` and `hoverParts` from map_template.html, and `D.waves` = [[lat, lon, speed m/s, direction deg], ...]
 (function () {
   if (!D.waves || !D.waves.length) return;
   const PX_PER_MS = 130;                      // on-screen drift (px/s) per m/s of wave speed: 0.1 m/s moves 13 px/s
@@ -10,10 +11,17 @@
   const EARTH_RADIUS = 6371000, DEG = 180 / Math.PI;
   const FRAME_INTERVAL = 1000 / 30;        // 30 fps is plenty for slow drift
 
+  // The canvas sits in a map pane of its own, above the UKC colours and contours and below the route (440),
+  // ships, tooltips and popups. Panes move as the map pans, so the canvas is held over the view and drawn
+  // in screen coordinates as before.
   const canvas = document.createElement("canvas");
   Object.assign(canvas.style, { position: "absolute", top: "0", left: "0", pointerEvents: "none" });
-  map.getContainer().appendChild(canvas);
-  canvas.style.zIndex = 430;
+  const pane = map.createPane("waves");
+  pane.style.zIndex = 430;
+  pane.appendChild(canvas);
+  const hold = () => L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([0, 0]));
+  map.on("move zoom viewreset", hold);
+  hold();
   const ctx = canvas.getContext("2d");
   let running = true;
   const switchable = L.Layer.extend({   // lets the layer switcher hide the canvas and stop the animation
@@ -62,8 +70,8 @@
     if (!buckets.has(k)) buckets.set(k, []);
     buckets.get(k).push([p[0], p[1], p[2] * Math.sin(th), p[2] * Math.cos(th)]);   // lat, lon, u east, v north
   }
-  // Wave u/v at a spot. strict: null unless sea points surround it on all four sides (keeps arcs off land);
-  // otherwise null only when no point lies within RADIUS (used for click readouts)
+  // Wave u/v at a spot. strict: null unless sea points surround it on all four sides (keeps arcs and the
+  // readout under the cursor off land); otherwise null only when no point lies within RADIUS (used at ships)
   function sample(lat, lon, strict = true) {
     const cosLat = Math.cos(lat / DEG), i0 = Math.floor(lat / CELL), j0 = Math.floor(lon / CELL), reach = Math.ceil(RADIUS / CELL);
     let u = 0, v = 0, w = 0, quad = 0;
@@ -115,17 +123,14 @@
     }
   }
   const COMPASS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
-  map.on("click", e => {
-    if (!running) return;
-    const uv = sample(e.latlng.lat, e.latlng.lng, false);
-    let html;
-    if (!uv) html = "<b>Waves</b><br>No wave data here";
-    else {
-      const speed = Math.hypot(uv[0], uv[1]), dir = (Math.atan2(uv[0], uv[1]) * DEG + 360) % 360;
-      html = `<b>Wave drift (Stokes)</b><br>Speed: <b>${speed.toFixed(3)} m/s</b> (${(speed * 1.944).toFixed(2)} kn)<br>` +
-             `Direction: <b>${dir.toFixed(0)}°</b> ${COMPASS[Math.round(dir / 22.5) % 16]} <span style="color:#5B7385">(heading towards)</span>`;
-    }
-    L.popup({ closeButton: false, offset: [0, -2] }).setLatLng(e.latlng).setContent(html).openOn(map);
+  // Under the cursor, only where the arcs could be; at a ship, from the nearest points (every ship shown has some)
+  hoverParts.push((latlng, afloat) => {
+    if (!running) return null;
+    const uv = sample(latlng.lat, latlng.lng, !afloat);
+    if (!uv) return null;
+    const speed = Math.hypot(uv[0], uv[1]), dir = (Math.atan2(uv[0], uv[1]) * DEG + 360) % 360;
+    return `<b>Wave drift (Stokes):</b> ${speed.toFixed(3)} m/s (${(speed * 1.944).toFixed(2)} kn)<br>` +
+           `<b>Heading towards:</b> ${dir.toFixed(0)}° ${COMPASS[Math.round(dir / 22.5) % 16]}`;
   });
   let pending = false;
   const schedule = () => { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; refresh(); }); } };
@@ -155,6 +160,7 @@
     }
   }
   requestAnimationFrame(frame);
-  if (typeof overlays !== "undefined") { overlays["Wave drift"] = layer; layer.addTo(map); }
+  overlays["Wave drift"] = layer;
+  layer.addTo(map);
 })();
 </script>

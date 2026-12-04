@@ -1,104 +1,63 @@
-<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-  :root { --ink:#0D2B45; --paper:#F3F7F9; --rule:#C9D6DF; --sea:#2E6F95; }
-  html, body, #map { margin:0; height:100%; width:100%; }
-  body, .leaflet-container { font-family: Barlow, "Segoe UI", Roboto, Arial, sans-serif; color:var(--ink); }
-  .leaflet-container { background:#DCE8EE; }
-  .area-img { image-rendering: pixelated; image-rendering: crisp-edges; }
-
-  .panel { position:absolute; z-index:1000; background:var(--paper); border:1px solid var(--rule);
-           border-radius:6px; box-shadow:0 2px 10px rgba(13,43,69,.18); }
-
-  #readout { top:12px; left:12px; padding:10px 14px 12px; min-width:230px; max-width:300px;
-             border-left:6px solid var(--band,#9E9E9E); }
-  #readout .ship { font-size:13px; font-weight:500; color:var(--sea); }
-  #readout .big  { font-size:34px; font-weight:600; line-height:1.05; margin:2px 0; font-variant-numeric:tabular-nums; }
-  #readout .cat  { font-size:15px; font-weight:600; }
-  #readout .sub  { font-size:12.5px; margin-top:6px; line-height:1.45; color:#3C566B; font-variant-numeric:tabular-nums; }
-  #readout.err .big { font-size:20px; }
-
-  #legend { bottom:28px; right:12px; padding:10px 12px; width:250px; font-size:12.5px; }
-  #legend .title { font-weight:600; font-size:13.5px; margin:8px 0 4px; }
-  #legend .title:first-child { margin-top:0; }
-  .row { display:flex; align-items:center; gap:8px; margin:3px 0; }
-  .sw  { width:14px; height:14px; border-radius:3px; flex:none; }
+  /* Sail planning on top of the shared map (map_template.html) */
+  #legend .key { display:flex; align-items:center; gap:8px; margin:3px 0; }
+  #legend .key span { color:var(--muted); }
   .ln  { width:22px; height:5px; border-radius:3px; flex:none; }
 
   #coords { bottom:28px; left:110px; padding:3px 8px; font-size:12px; font-variant-numeric:tabular-nums; }
 
-  .pin { width:26px; height:26px; border-radius:50%; background:var(--ink); color:#fff; font-weight:600;
+  .pin { width:26px; height:26px; border-radius:50%; background:#0D2B45; color:#fff; font-weight:600;
          font-size:13px; display:flex; align-items:center; justify-content:center;
          border:2px solid #fff; box-shadow:0 1px 4px rgba(0,0,0,.4); }
   .pin.dst { background:#2E6F95; }
 
-  .leaflet-tooltip, .leaflet-popup-content { font-family:inherit; font-size:12.5px; color:var(--ink); line-height:1.45; }
-  .leaflet-tooltip b, .leaflet-popup-content b { font-weight:600; }
-  .tag { display:inline-flex; align-items:center; gap:6px; font-weight:600; }
-  .tag i { width:11px; height:11px; border-radius:2px; display:inline-block; }
   .pick { display:flex; gap:6px; margin-top:6px; }
   .pick button { font:inherit; font-size:12px; padding:3px 8px; border:1px solid var(--ink); border-radius:4px;
-                 background:#fff; color:var(--ink); cursor:pointer; }
-  .pick button:first-child { background:var(--ink); color:#fff; }
+                 background:var(--card); color:var(--ink); cursor:pointer; }
+  .pick button:first-child { background:var(--ink); color:var(--paper); }
 
-  #game { top:12px; right:56px; width:300px; padding:10px 14px 12px; font-size:13px; line-height:1.4;
-          max-height:calc(100% - 330px); overflow-y:auto; }
-  #game h3 { margin:0 0 4px; font-size:15px; font-weight:600; }
-  #game p { margin:4px 0; color:#3C566B; }
+  #game { width:300px; font-size:13px; line-height:1.4; }
+  #game p { margin:4px 0; color:var(--sub); }
   #game button { font:inherit; font-size:13px; padding:4px 10px; border:1px solid var(--rule); border-radius:4px;
-                 background:#fff; color:var(--ink); cursor:pointer; }
-  #game button.primary { background:var(--ink); border-color:var(--ink); color:#fff; }
+                 background:var(--card); color:var(--ink); cursor:pointer; }
+  #game button.primary { background:var(--ink); border-color:var(--ink); color:var(--paper); }
   #game button:disabled { opacity:.45; cursor:default; }
   #game .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   #game .eta { display:grid; grid-template-columns:auto 1fr; gap:1px 10px; margin:8px 0 4px; font-variant-numeric:tabular-nums; }
   #game .eta b { font-weight:600; }
-  #game .eta span { color:#5B7385; }
-  #game .leg { border-left:5px solid var(--c); background:#fff; border-radius:0 4px 4px 0; padding:4px 8px; margin:5px 0;
+  #game .eta span { color:var(--muted); }
+  #game .leg { border-left:5px solid var(--c); background:var(--card); border-radius:0 4px 4px 0; padding:4px 8px; margin:5px 0;
                font-variant-numeric:tabular-nums; }
   #game .leg input { width:58px; font:inherit; padding:1px 4px; }
-  #game .bad { color:#C62828; font-weight:600; }
+  #game .bad, #readout .bad { color:var(--bad); font-weight:600; }
   #game .verdict { font-size:17px; font-weight:600; margin:2px 0 4px; }
   #game .cats { display:flex; gap:3px; margin:4px 0; }
   #game .cats i { flex:1; height:6px; border-radius:2px; }
-  .wp { width:18px; height:18px; border-radius:50%; background:#fff; color:var(--ink); border:2px solid var(--ink);
+  .wp { width:18px; height:18px; border-radius:50%; background:#fff; color:#0D2B45; border:2px solid #0D2B45;
         font-size:11px; font-weight:600; display:flex; align-items:center; justify-content:center; box-sizing:border-box; cursor:grab; }
   .aground { background:#6A1B9A; color:#fff; font-weight:600; font-size:12px; padding:2px 8px; border-radius:4px;
              white-space:nowrap; box-shadow:0 1px 4px rgba(0,0,0,.4); }
 
   /* Voyage: the ship on the map, its readout and keel view (same look as Port view) */
-  #game .hud { font-size:13px; color:#3C566B; font-variant-numeric:tabular-nums; }
+  #game .hud { font-size:13px; color:var(--sub); font-variant-numeric:tabular-nums; }
   #game .hud b { font-size:20px; font-weight:600; color:var(--ink); }
   #game .pill { display:inline-block; padding:0 8px; border-radius:999px; font-weight:600; }
-  #game kbd { background:#fff; border:1px solid var(--rule); border-radius:3px; padding:0 4px; font:inherit; font-size:11.5px; }
+  #game kbd { background:var(--card); border:1px solid var(--rule); border-radius:3px; padding:0 4px; font:inherit; font-size:11.5px; }
   #game .keys { font-size:12px; }
   #keel { width:100%; height:110px; display:block; background:#0B121A; border-radius:4px; margin-top:6px; }
   .ship { overflow:visible; display:block; }
-  .ship path { stroke:#0D2B45; stroke-width:2; stroke-linejoin:round; }
+  .ship path { stroke:var(--line); stroke-width:2; stroke-linejoin:round; }
   #banner { position:absolute; left:50%; top:40%; transform:translate(-50%,-50%); z-index:1100; pointer-events:none;
             background:#78001A; color:#fff; padding:14px 22px; border-radius:10px; font-size:22px; font-weight:700;
             text-align:center; box-shadow:0 6px 30px rgba(0,0,0,.5); }
   #banner small { display:block; font-size:13px; font-weight:400; opacity:.85; }
 </style>
-</head>
-<body>
-<div id="map"></div>
-<div id="readout" class="panel"></div>
-<div id="legend" class="panel"></div>
 <div id="coords" class="panel">Move over the map</div>
-<div id="game" class="panel" hidden></div>
 <div id="banner" hidden>AGROUND<small></small></div>
 <script>
-const D = __DATA__;
-
-const fmt = (v, d = 1) => (v === null || v === undefined || isNaN(v)) ? "n/a" : Number(v).toFixed(d);
-const tag = (color, name) => `<span class="tag"><i style="background:${color}"></i>${name}</span>`;
-const ll = (lon, lat) => L.latLng(lat, lon);
-const bbox = b => L.latLngBounds(ll(b[0][0], b[0][1]), ll(b[1][0], b[1][1]));
+// Sail planning's own layers: the voyage readout and legend, start/destination picking, the route
+// and the Sail it game. Runs on the shared map from map_template.html.
+const sailIt = floatingPanel("game");   // below the readout
 const bandOf = c => D.bands.findIndex(b => c >= b.min);
 const hm = hours => {
   const m = Math.round(hours * 60);
@@ -107,61 +66,38 @@ const hm = hours => {
 
 // ---------- Readout ----------
 (function () {
-  const el = document.getElementById("readout");
-  const R = D.route;
+  const el = readout.el, R = D.route;
+  readout.show();
   if (!R) {
     el.classList.add("err");
-    el.style.setProperty("--band", "#C62828");
-    el.innerHTML = `<div class="ship">Route planning</div><div class="big">No safe route</div>
-      <div class="sub">${D.error || ""}</div>`;
+    el.style.setProperty("--cat", "#C62828");
+    readout.label("Route planning", "no safe route");
+    readout.body.innerHTML = `<div class="big">No safe route</div><div class="sub">${D.error || ""}</div>`;
     return;
   }
   const b = D.bands[bandOf(R.conf)];
-  el.style.setProperty("--band", b.color);
-  el.innerHTML = `<div class="ship">Ship ${R.ship} to ${D.dstLabel}</div>
+  el.style.setProperty("--cat", b.color);
+  readout.label(`Ship ${R.ship} to ${D.dstLabel}`, `${fmt(R.length_nm, 1)} nm, ${fmt(R.conf, 0)}% ${b.name.toLowerCase()}`);
+  readout.body.innerHTML = `
     <div class="big">${fmt(R.length_nm, 1)} nm</div>
     <div class="cat">${fmt(R.conf, 0)}% confidence, ${b.name.toLowerCase()}</div>
     <div class="sub">Plan says ${hm(R.hours)} at ${fmt(R.speed, 1)} kn<br>
       <span id="waterEta"></span><br>
       Lowest UKC ${fmt(R.min_ukc, 0)}%, draft used ${fmt(R.teff, 2)} m
-      ${(R.connectors || []).map(c => `<br><span style="color:#C62828;font-weight:600">${c.name === "start" ? "Start" : "Destination"} is outside safe water, ${fmt(c.moved_m / 1852, 2)} nm off the route</span>`).join("")}</div>`;
+      ${(R.connectors || []).map(c => `<br><span class="bad">${c.name === "start" ? "Start" : "Destination"} is outside safe water, ${fmt(c.moved_m / 1852, 2)} nm off the route</span>`).join("")}</div>`;
 })();
 
-// ---------- Legend ----------
-(function () {
-  const el = document.getElementById("legend");
-  let html = `<div class="title">Route confidence</div>` +
-    D.bands.map(b => `<div class="row"><div class="ln" style="background:${b.color}"></div>${b.name}
-      <span style="color:#5B7385">${b.min === 0 ? "below 40%" : b.min === 70 ? "70% and up" : "40 to 70%"}</span></div>`).join("");
-  if (D.showAreas && D.image) {
-    html += `<div class="title">Water for this ship</div>` +
-      D.areas.map(a => `<div class="row"><div class="sw" style="background:${a.color}"></div>${a.name}</div>`).join("");
-  }
-  el.innerHTML = html;
-})();
+// ---------- Legend: route confidence below the shared UKC section ----------
+if (D.route) {
+  legend.insertAdjacentHTML("beforeend", `<section><div class="title">Route confidence</div>` +
+    D.bands.map(b => `<div class="key"><div class="ln" style="background:${b.color}"></div>${b.name}
+      <span>${b.min === 0 ? "below 40%" : b.min === 70 ? "70% and up" : "40 to 70%"}</span></div>`).join("") + `</section>`);
+}
 
-// ---------- Map, locked to the data area ----------
-const limit = bbox(D.maxBounds);
-const map = L.map("map", { zoomControl: false, preferCanvas: true, zoomSnap: 0.25,
-                           maxBounds: limit, maxBoundsViscosity: 1.0 });
-L.control.zoom({ position: "topright" }).addTo(map);
-L.control.scale({ imperial: true, metric: true, position: "bottomleft" }).addTo(map);
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-  { maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(map);
+// Keep the voyage clear of the readout and Sail it panel on the left
+if (!restored && D.game) map.fitBounds(bbox(D.fitBounds), { paddingTopLeft: [360, 60], paddingBottomRight: [60, 60], animate: false });
 
-let restored = false;
-try {
-  const v = JSON.parse(window.name || "null");
-  if (v && v.key === D.viewKey) { map.setView(v.center, v.zoom, { animate: false }); restored = true; }
-} catch (e) {}
-// Keep the voyage clear of the Sail panel on the right
-if (!restored) map.fitBounds(bbox(D.fitBounds), { paddingTopLeft: [40, 40], paddingBottomRight: [D.game ? 360 : 40, 40], animate: false });
-map.setMinZoom(Math.max(0, map.getBoundsZoom(limit, true) - 0.25));
-map.on("moveend", () => {
-  try { window.name = JSON.stringify({ ...JSON.parse(window.name || "{}"), key: D.viewKey, center: map.getCenter(), zoom: map.getZoom() }); } catch (e) {}
-});
-
-// ---------- Coordinates readout and click-to-read ----------
+// ---------- Coordinates readout and click to pick the start or destination ----------
 const coordsEl = document.getElementById("coords");
 map.on("mousemove", e => { coordsEl.textContent = `${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`; });
 // Streamlit can't read values back from this map, so a picked point goes into the page URL
@@ -188,29 +124,15 @@ map.on("click", e => {
     try { pickVoyage(which, p); }
     catch (err) { el.querySelector(".pick").textContent = "Type these into the Start or Destination fields."; }
   });
-  L.popup().setLatLng(e.latlng).setContent(el).openOn(map);
+  L.popup({ offset: [0, -2] }).setLatLng(e.latlng).setContent(el).openOn(map);
 });
-
-// ---------- Layers ----------
-const overlays = {};   // name -> layer, shown in the layer switcher
-if (D.showAreas && D.image) {
-  overlays["Sailable area"] = L.imageOverlay(D.image.url, D.image.bounds, { opacity: D.opacity, className: "area-img", interactive: false }).addTo(map);
-}
-if (D.contours) {
-  overlays["Bathymetry contours"] = L.geoJSON(D.contours, {
-    style: f => ({ color: f.properties.color, weight: 1, opacity: 0.7 }),
-    onEachFeature: (f, layer) => layer.bindTooltip(`<b>Depth contour:</b> ${fmt(f.properties.depth)} m`, { sticky: true }),
-  }).addTo(map);
-}
-L.geoJSON(D.corridor, { interactive: false,
-  style: { color: "#0D2B45", weight: 1.2, dashArray: "6 4", fill: false, opacity: 0.7 } }).addTo(map);
 
 // Straight line for comparison
 L.polyline([ll(...D.src), ll(...D.dst)], { color: "#0D2B45", weight: 1.5, dashArray: "2 6", opacity: 0.6, interactive: false }).addTo(map);
 
 map.createPane("route").style.zIndex = 440;
 map.createPane("marks").style.zIndex = 460;
-const routeRenderer = L.canvas({ pane: "route", tolerance: 6 });
+const routeRenderer = L.svg({ pane: "route" });   // SVG so the route's tooltips work under the ships
 
 if (D.route) {
   const R = D.route;
@@ -224,7 +146,7 @@ if (D.route) {
   L.polyline(all, { renderer: routeRenderer, pane: "route", interactive: false, color: "#FFFFFF", weight: 8, opacity: 0.95 }).addTo(map);
   R.segments.forEach(s => {
     const b = D.bands[s.band];
-    L.polyline(s.coords.map(c => ll(...c)), { renderer: routeRenderer, pane: "route", color: b.color, weight: 5, opacity: 1 })
+    flag(L.polyline(s.coords.map(c => ll(...c)), { renderer: routeRenderer, pane: "route", color: b.color, weight: 5, opacity: 1 }))
       .bindTooltip(`${tag(b.color, b.name)}<br><b>Confidence:</b> ${fmt(s.conf, 0)}%<br>
         <b>Lowest UKC:</b> ${fmt(s.min_ukc, 0)}%<br><b>Nearest shallows:</b> ${fmt(s.min_clear, 0)} m<br>
         <b>Length:</b> ${fmt(s.length_nm, 2)} nm`, { sticky: true })
@@ -232,39 +154,26 @@ if (D.route) {
   });
   // Start/destination outside safe water: dashed connector to where the route begins
   (R.connectors || []).forEach(c => {
-    L.polyline([ll(...c.from), ll(...c.to)], { renderer: routeRenderer, pane: "route", color: "#C62828",
-      weight: 3, dashArray: "4 6", opacity: 0.9 })
+    flag(L.polyline([ll(...c.from), ll(...c.to)], { renderer: routeRenderer, pane: "route", color: "#C62828",
+      weight: 3, dashArray: "4 6", opacity: 0.9 }))
       .bindTooltip(`<b>Outside safe water</b><br>The ${c.name} is too shallow or narrow for this ship.<br>
         Route ${c.name === "start" ? "begins" : "ends"} ${fmt(c.moved_m, 0)} m away.`, { sticky: true })
       .addTo(map);
   });
   // Turning points
   R.waypoints.slice(1, -1).forEach((w, i) => {
-    L.circleMarker(ll(w.lon, w.lat), { renderer: routeRenderer, pane: "route", radius: 4,
-      color: "#0D2B45", weight: 2, fillColor: "#FFFFFF", fillOpacity: 1 })
+    flag(L.circleMarker(ll(w.lon, w.lat), { renderer: routeRenderer, pane: "route", radius: 4,
+      color: "#0D2B45", weight: 2, fillColor: "#FFFFFF", fillOpacity: 1 }))
       .bindTooltip(`<b>Waypoint ${i + 1}</b><br>${fmt(w.lat, 4)}, ${fmt(w.lon, 4)}<br>
         <b>Course to next:</b> ${fmt(w.course, 0)}°<br><b>Next leg:</b> ${fmt(w.leg_nm, 2)} nm`, { direction: "top" })
       .addTo(map);
   });
 }
 
-// Other ships
-if (D.ships) {
-  const shipRenderer = L.canvas({ pane: "marks" });
-  const shipLayer = overlays["Other ships"] = L.layerGroup().addTo(map);
-  D.ships.forEach(s => {
-    L.circleMarker(ll(s.lon, s.lat), { renderer: shipRenderer, pane: "marks", radius: 4,
-      color: "#FFFFFF", weight: 1, fillColor: "#5B7385", fillOpacity: 0.9 })
-      .bindTooltip(`<b>id_ano:</b> ${s.id}<br><b>Statut de navigation:</b> ${s.statut}<br>
-        <b>Tirant d'eau:</b> ${fmt(s.draft, 2)} m`, { direction: "top" })
-      .addTo(shipLayer);
-  });
-}
-
 // Start and destination pins
 const pin = (cls, label) => L.divIcon({ className: "", html: `<div class="pin ${cls}">${label}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] });
-L.marker(ll(...D.src), { icon: pin("", "A"), pane: "marks" }).bindTooltip("<b>Start</b>", { direction: "top", offset: [0, -12] }).addTo(map);
-const pinB = L.marker(ll(...D.dst), { icon: pin("dst", "B"), pane: "marks" }).bindTooltip(`<b>${D.dstLabel}</b>`, { direction: "top", offset: [0, -12] }).addTo(map);
+flag(L.marker(ll(...D.src), { icon: pin("", "A"), pane: "marks" })).bindTooltip("<b>Start</b>", { direction: "top", offset: [0, -12] }).addTo(map);
+const pinB = flag(L.marker(ll(...D.dst), { icon: pin("dst", "B"), pane: "marks" })).bindTooltip(`<b>${D.dstLabel}</b>`, { direction: "top", offset: [0, -12] }).addTo(map);
 
 // ---------- Sail it: take the helm, watch the planned route sailed, or plot and race your own ----------
 // The plan's time assumes full speed all the way. In shallow water squat grows with speed squared and
@@ -275,26 +184,18 @@ const SLOW_UKC = 50;    // %: the shallow-water effect starts below this (challe
 const STEER_KN = 5;     // slowest the water's pace goes; at or below it a stretch never counts as too fast
 const RACE_S = 25;      // racing your plotted route plays back in about this many seconds
 const SIM_S = 40;       // "Simulate the route" plays the planned route in about this many seconds
+const FOLLOW_ZOOM = 9.75; // simulations fly in to this zoom (about 120 m a pixel) and follow the ship
 const HELM_S = 120;     // at the helm, the planned route at planned speed takes about this long to sail
 const MAX_AHEAD_KN = 20, MAX_ASTERN_KN = -4, ACCEL_KN_S = 1.5, TURN_DEG_S = 22;  // helm feel, as in Port view
 const KN_MS = 0.5144, M_PER_DEG = 111320;
 let gameMode = "idle";  // idle | plot | voyage | done
 
 (function () {
-  if (!D.game || !D.route) return;
-  const G = D.game, R = D.route;
-  const depth = new Int16Array(Uint8Array.from(atob(G.depth_dm), c => c.charCodeAt(0)).buffer);
-
-  function depthAt(lon, lat) {  // water depth (m) at the nearest cell; NaN outside the corridor or without data
-    const ix = Math.floor((lon - G.w) / G.cell), iy = Math.floor((lat - G.s) / G.cell);
-    if (ix < 0 || iy < 0 || ix >= G.nx || iy >= G.ny) return NaN;
-    const v = depth[iy * G.nx + ix];
-    return v === -32768 ? NaN : v / 10;
-  }
-  const squat = v => G.squat ? G.cb * v * v / 100 : 0;
+  if (!D.game || !D.route || !depthAt) return;   // depthAt: the corridor's cells, from the shared map
+  const G = D.game, R = D.route, CELL = D.hover.cell;
+  const squat = v => G.cb * v * v / 100;
   const ukc = (h, v) => (h - G.draft - squat(v)) / (G.draft + squat(v)) * 100;
   function safeSpeed(h) {  // fastest speed that keeps UKC at SLOW_UKC; 0 when even stopped is not enough
-    if (!G.squat) return Infinity;
     const s = h / (1 + SLOW_UKC / 100) - G.draft;
     return s > 0 ? Math.sqrt(100 * s / G.cb) : 0;
   }
@@ -339,11 +240,9 @@ let gameMode = "idle";  // idle | plot | voyage | done
     }
     return { track, hours: t, slowNm };
   })();
-  document.getElementById("waterEta").innerHTML = !G.squat
-    ? `Water says ${hm(water.hours)}: squat is off, so no slowing`
-    : water.slowNm > 0.05
-      ? `Water says <b>${hm(water.hours)}</b>: slows for ${fmt(water.slowNm, 1)} nm to keep UKC above ${SLOW_UKC}%`
-      : `Water says ${hm(water.hours)}: deep enough for full speed`;
+  document.getElementById("waterEta").innerHTML = water.slowNm > 0.05
+    ? `Water says <b>${hm(water.hours)}</b>: slows for ${fmt(water.slowNm, 1)} nm to keep UKC above ${SLOW_UKC}%`
+    : `Water says ${hm(water.hours)}: deep enough for full speed`;
 
   // ----- Player route, kept across reruns of the page -----
   const A = R.waypoints[0], B = R.waypoints[R.waypoints.length - 1];
@@ -367,7 +266,7 @@ let gameMode = "idle";  // idle | plot | voyage | done
     let t = 0, dist = 0, minU = Infinity, fastNm = 0, aground = null;
     P.pts.slice(1).forEach((b, k) => {
       const a = P.pts[k], v = P.speeds[k], legNm = nm(a, b);
-      const n = Math.max(1, Math.ceil(2 * Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])) / G.cell));
+      const n = Math.max(1, Math.ceil(2 * Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])) / CELL));
       const leg = { nm: legNm, v, minU: Infinity, minH: Infinity, fastNm: 0, cleanKn: Infinity, aground: false };
       let prev = a, hPrev = depthAt(...a);
       for (let i = 1; i <= n; i++) {
@@ -429,7 +328,7 @@ let gameMode = "idle";  // idle | plot | voyage | done
   }
 
   // ----- Panel -----
-  const panel = document.getElementById("game");
+  const panel = sailIt.body;
   let tip = "";
 
   const eta = (run, you) => `<div class="eta">
@@ -448,7 +347,7 @@ let gameMode = "idle";  // idle | plot | voyage | done
       note = `Lowest UKC ${fmt(g.minU, 0)}%. <span class="bad">Too fast for ${fmt(g.fastNm, 1)} nm</span>:
         slow to ${fmt(g.cleanKn, 1)} kn, or add a waypoint to slow down only there`;
     } else {
-      note = `Lowest UKC ${fmt(g.minU, 0)}%${G.squat ? `, fine up to ${g.cleanKn >= 30 ? "any speed" : fmt(g.cleanKn, 1) + " kn"}` : ""}`;
+      note = `Lowest UKC ${fmt(g.minU, 0)}%, fine up to ${g.cleanKn >= 30 ? "any speed" : fmt(g.cleanKn, 1) + " kn"}`;
     }
     return `<div class="leg" style="--c:${catColor(g.aground ? 0 : catOf(g.minU))}"><b>Leg ${k + 1}</b> · ${fmt(g.nm, 2)} nm at
       <input type="number" min="1" max="30" step="0.5" value="${g.v}" data-leg="${k}"> kn<br>${note}</div>`;
@@ -548,14 +447,17 @@ let gameMode = "idle";  // idle | plot | voyage | done
     rubber.setLatLngs([]);
     map.getContainer().style.cursor = gameMode === "plot" && !P.finished ? "crosshair" : "";
     panel.innerHTML = { idle: idleHtml, plot: planHtml, voyage: voyageHtml, done: doneHtml }[gameMode](run);
-    panel.hidden = false;
+    const title = panel.querySelector("h3");   // each mode's title goes in the panel's head
+    sailIt.label(title ? title.textContent : "Sail it");
+    title?.remove();
+    sailIt.show();
     tip = "";
   }
 
   // ----- Voyage: one ship on the map, steered by you or following a timed track -----
   // "helm": WASD / arrow keys, like Port view. "route": the planned route at the water's pace.
   // "race": your plotted route, with the water's pace as a hollow ghost dot.
-  const cellM = G.cell * M_PER_DEG, arriveM = Math.max(500, 2 * cellM);
+  const cellM = CELL * M_PER_DEG, arriveM = Math.max(500, 2 * cellM);
   const shipMarker = L.marker([0, 0], { pane: "marks", interactive: false, keyboard: false,
     icon: L.divIcon({ className: "", iconSize: [28, 28], iconAnchor: [14, 14],
       html: '<svg class="ship" width="28" height="28" viewBox="-14 -14 28 28"><path d="M0,-13 L6,-4 L6,11 L-6,11 L-6,-4 Z"/></svg>' }) });
@@ -574,14 +476,19 @@ let gameMode = "idle";  // idle | plot | voyage | done
     const p0 = track ? track[0].p : start;
     const p1 = track ? track[1].p : [R.waypoints[1].lon, R.waypoints[1].lat];
     V = { kind, run, track, stops, stopAt, warp, pos: p0, heading: bearing(p0, p1), speed: 0, t: 0, nm: 0,
-          fastNm: 0, minU: Infinity, aground: false, arrived: false, follow: kind !== "race",
+          fastNm: 0, minU: Infinity, aground: false, arrived: false, follow: true,
           last: performance.now(), line: null, lineC: null };
     gameMode = "voyage";
     render();
     shipMarker.setLatLng(ll(...p0)).addTo(map);
     if (kind === "race") ghost.setLatLng(ll(...water.track[0].p)).addTo(map);
-    if (V.follow) {  // zoom so a few seconds of sailing fit on screen
-      const span = 2 * Math.max(G.speed, STEER_KN) * KN_MS * warp * (kind === "helm" ? 15 : 8);
+    if (kind !== "helm") {  // simulations fly in close to the ship; her clock starts once the camera is there
+      const v = V;
+      v.hold = true;
+      map.once("moveend", () => { v.hold = false; });
+      map.flyTo(ll(...p0), FOLLOW_ZOOM, { duration: 1.2 });
+    } else {  // at the helm, zoom so a few seconds of sailing fit on screen
+      const span = 2 * Math.max(G.speed, STEER_KN) * KN_MS * warp * 15;
       map.fitBounds(ll(...p0).toBounds(span), { animate: false });
     }
     if (kind === "helm") map.keyboard.disable();
@@ -602,7 +509,7 @@ let gameMode = "idle";  // idle | plot | voyage | done
     if (!V) return;
     const dt = Math.min(0.05, (now - V.last) / 1000);
     V.last = now;
-    if (!V.aground && !V.arrived) (V.kind === "helm" ? helmStep : trackStep)(dt);
+    if (!V.hold && !V.aground && !V.arrived) (V.kind === "helm" ? helmStep : trackStep)(dt);
     drawVoyage();
     if (V.arrived) { gameMode = "done"; render(); return; }
     V.raf = requestAnimationFrame(frame);
@@ -678,7 +585,7 @@ let gameMode = "idle";  // idle | plot | voyage | done
     }
     const g = V.kind === "race" ? at(water.track, Math.min(V.t, water.hours)) : null;
     if (g) ghost.setLatLng(ll(...g.p));
-    if (V.follow) map.setView(p, map.getZoom(), { animate: false });
+    if (V.follow && !V.hold) map.setView(p, map.getZoom(), { animate: false });
 
     banner.hidden = !V.aground;
     banner.querySelector("small").textContent =
@@ -696,8 +603,7 @@ let gameMode = "idle";  // idle | plot | voyage | done
     setHTML("vDepth", `${fmt(h, 1)} m · ${fmt(squat(sp), 2)} m`);
     setHTML("vWorst", a.worst ? `${pill(catOf(a.worst.u), fmt(a.worst.h - T, 1) + " m")} in ${dist(a.worst.d)}`
                               : a.shoreAt !== null ? `land in ${dist(a.shoreAt)}` : "–");
-    setHTML("vLimit", !G.squat ? "none, squat is off"
-      : a.limit >= MAX_AHEAD_KN ? `${MAX_AHEAD_KN}+ kn` : `${fmt(a.limit, 1)} kn`);
+    setHTML("vLimit", a.limit >= MAX_AHEAD_KN ? `${MAX_AHEAD_KN}+ kn` : `${fmt(a.limit, 1)} kn`);
     setHTML("vTime", `${hm(V.t)} <span>(water says ${hm(water.hours)})</span>`);
     setHTML("vNm", `${fmt(V.nm, 1)} nm <span>(${fmt(nm(V.pos, end), 1)} nm to B)</span>`);
     if (g) setHTML("vGhost", V.t >= water.hours ? "arrived" : `${fmt(g.s.v, 1)} kn`);
@@ -812,21 +718,3 @@ let gameMode = "idle";  // idle | plot | voyage | done
   render();
 })();
 </script>
-__WAVE_LAYER__
-<script>
-// Layer switcher: toggles instantly in the browser (no rerun). Choices survive reruns via window.name.
-(function () {
-  if (typeof overlays === "undefined" || !Object.keys(overlays).length) return;
-  let hidden = [];
-  try { hidden = JSON.parse(window.name || "{}").hidden || []; } catch (e) {}
-  for (const [name, layer] of Object.entries(overlays)) if (hidden.includes(name)) map.removeLayer(layer);
-  L.control.layers(null, overlays, { collapsed: false, position: "topright" }).addTo(map);
-  const save = () => {
-    const off = Object.keys(overlays).filter(n => !map.hasLayer(overlays[n]));
-    try { window.name = JSON.stringify({ ...JSON.parse(window.name || "{}"), hidden: off }); } catch (e) {}
-  };
-  map.on("overlayadd overlayremove", save);
-})();
-</script>
-</body>
-</html>

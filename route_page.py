@@ -1,16 +1,14 @@
 """Page 2: sail planning."""
-import base64
-
-import numpy as np
 import pandas as pd
 import streamlit as st
 
-from common import (JS_CATEGORIES, box_feature, contour_layer, load_grid, wave_layer, map_limits, png_data_url,
-                    render_map, require_ships, to_web_mercator)
-from routing import AREAS, BANDS, M_PER_NM, MAX_CELLS, plan_route
-from ukc import barrass_squat, hex_to_rgb
+from common import (JS_CATEGORIES, box_feature, contour_layer, data_box, depth_grid, load_grid, map_limits,
+                    render_map, require_ships, ship_layer, ukc_area, wave_layer)
+from routing import BANDS, M_PER_NM, MAX_CELLS, plan_route
+from ukc import barrass_squat
 
 CB = 0.8  # block coefficient for squat on this page
+WATER_LEVEL = 0.0  # depths as charted: this page has no tide input
 
 # Harbour positions, each moved onto the nearest grid water at least 12 m deep (within about 1 km).
 # The route still snaps to the nearest water deep and wide enough for the ship.
@@ -39,12 +37,58 @@ def picked(name):
         return None
 
 
+def ship_figure(draft, beam, squat):
+    """The ship seen from ahead, to scale: beam across, draft below the waterline, squat dashed under the keel.
+    One scale for every ship, so a bigger ship draws bigger; only very large ones are shrunk to fit."""
+    s = min(3.0, 140 / beam, 60 / (draft + squat))   # px per metre; leaves room for the labels on the left
+    hw, d, q = beam * s / 2, draft * s, squat * s
+    cx, wl = 185, 72                                  # centre line and waterline
+    fb = min(max(0.45 * d, 7), 22)                    # freeboard is not in the data: drawn in proportion to the draft
+    deck, keel = wl - fb, wl + d
+    r = min(hw, d + fb) * 0.3                         # round bilge
+    bw, bh = hw * 0.55, min(max(0.7 * fb, 8), 15)     # bridge: half width, height
+    ly = max((wl + keel) / 2 + 4, wl + 14)            # draft label, centred on the draft but kept below the waterline
+    top, xl, h = deck - bh - 12, cx - hw - 12, max(keel + q, ly + 14) + 18   # room under the squat label too
+    ink, grey, sky, sea, rule = "#0D2B45", "#5B7385", "#F3F7F9", "#DCE8EE", "#C9D6DF"
+    card = f'x="0.5" y="0.5" width="299" height="{h - 1:.1f}" rx="7.5"'   # its own light card: reads on a light or dark sidebar
+    ends = lambda x0, y0, x1, y1: (  # dimension line with open arrowheads at both ends
+        f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}"/>'
+        + (f'<path d="M{x0 + 4:.1f},{y0 - 3:.1f} L{x0:.1f},{y0:.1f} L{x0 + 4:.1f},{y0 + 3:.1f} '
+           f'M{x1 - 4:.1f},{y1 - 3:.1f} L{x1:.1f},{y1:.1f} L{x1 - 4:.1f},{y1 + 3:.1f}"/>' if y0 == y1 else
+           f'<path d="M{x0 - 3:.1f},{y0 + 4:.1f} L{x0:.1f},{y0:.1f} L{x0 + 3:.1f},{y0 + 4:.1f} '
+           f'M{x1 - 3:.1f},{y1 - 4:.1f} L{x1:.1f},{y1:.1f} L{x1 + 3:.1f},{y1 - 4:.1f}"/>' if d > 9 else ""))
+    hull = (f"M{cx - hw:.1f},{deck:.1f} H{cx + hw:.1f} V{keel - r:.1f} Q{cx + hw:.1f},{keel:.1f} {cx + hw - r:.1f},{keel:.1f} "
+            f"H{cx - hw + r:.1f} Q{cx - hw:.1f},{keel:.1f} {cx - hw:.1f},{keel - r:.1f} Z")
+    parts = [
+        f'<rect {card} fill="{sky}"/>',
+        f'<path d="M0.5,{wl} H299.5 V{h - 8:.1f} A7.5,7.5 0 0 1 292,{h - 0.5:.1f} H8 A7.5,7.5 0 0 1 0.5,{h - 8:.1f} Z" fill="{sea}"/>',
+        f'<path d="{hull}" fill="{ink}"/>',
+        f'<rect x="{cx - bw:.1f}" y="{deck - bh:.1f}" width="{2 * bw:.1f}" height="{bh:.1f}" fill="{sky}" stroke="{ink}" stroke-width="1.5"/>',
+        f'<rect x="{cx - bw + 3:.1f}" y="{deck - bh + 3:.1f}" width="{max(2 * bw - 6, 1):.1f}" height="2.5" fill="{ink}" opacity=".7"/>',
+        f'<line x1="0.5" y1="{wl}" x2="299.5" y2="{wl}" stroke="#2E6F95" stroke-width="1.5"/>',
+        f'<path d="M{cx - hw + r:.1f},{keel + q:.1f} H{cx + hw - r:.1f}" stroke="{ink}" stroke-dasharray="3 3"/>' if q >= 1 else "",
+        f'<g stroke="{grey}" stroke-width="1" fill="none">',
+        f'<line x1="{cx - hw:.1f}" y1="{deck - 2:.1f}" x2="{cx - hw:.1f}" y2="{top - 4:.1f}"/>',
+        f'<line x1="{cx + hw:.1f}" y1="{deck - 2:.1f}" x2="{cx + hw:.1f}" y2="{top - 4:.1f}"/>',
+        ends(cx - hw, top, cx + hw, top), ends(xl, wl, xl, keel), "</g>",
+        f'<text x="{cx}" y="{top - 6:.1f}" text-anchor="middle" font-size="12" font-weight="600" fill="{ink}">Beam {beam:.1f} m</text>',
+        f'<text x="{xl - 6:.1f}" y="{ly:.1f}" text-anchor="end" font-size="12" font-weight="600" fill="{ink}">Draft {draft:.1f} m</text>',
+        f'<text x="{xl - 6:.1f}" y="{ly + 14:.1f}" text-anchor="end" font-size="11" fill="{grey}">+ squat {squat:.2f} m</text>'
+        if squat > 0 else "",
+        f'<text x="290" y="{h - 6:.1f}" text-anchor="end" font-size="10" fill="{grey}">seen from ahead, to scale</text>',
+        f'<rect {card} fill="none" stroke="{rule}"/>',
+    ]
+    return (f'<div><svg viewBox="0 0 300 {h:.1f}" width="100%" role="img" '
+            f'aria-label="Ship seen from ahead: beam {beam:.1f} m, draft {draft:.1f} m">{"".join(parts)}</svg></div>')
+
+
 picked_src, picked_dst, picked_ship = picked("start"), picked("dest"), st.query_params.get("ship")
 
 ships = require_ships()
 grid = load_grid()
 sb = st.sidebar
 
+ship_view = sb.empty()  # the ship drawn to scale, above the title; filled once draft and beam are known
 sb.title("Sail planning")
 sb.caption("Finds a short, safe route for the ship's draft and width, and marks where to take care.")
 
@@ -65,13 +109,11 @@ draft = c1.number_input("Draft T (m)", 0.1, 30.0, max(0.1, recorded), 0.1, key=f
                         help=f"Pre-filled from the ship data ({recorded:.2f} m).")
 beam = c2.number_input("Beam (m)", 2.0, 80.0, 25.0, 1.0, key=f"beam_{ship_id}",
                        help="Ship width. Not in the ship file, so enter it here.")
-c3, c4 = sb.columns(2)
-speed = c3.number_input("Speed (knots)", 1.0, 30.0, 10.0, 0.5, key="rspeed")
-water_level = c4.number_input("Water level (m)", -3.0, 8.0, 0.0, 0.1, key="rwl",
-                              help="Height above chart datum, such as tide.")
-use_squat = sb.checkbox("Add squat at this speed", value=True, key="rsquat")
-squat = barrass_squat(CB, speed, False) if use_squat else 0.0
+speed = sb.number_input("Speed (knots)", 1.0, 30.0, 10.0, 0.5, key="rspeed",
+                        help="Squat at this speed is always added to the draft.")
+squat = barrass_squat(CB, speed, False)
 teff = draft + squat
+ship_view.markdown(ship_figure(draft, beam, squat), unsafe_allow_html=True)
 
 # ---------- Start and destination ----------
 sb.subheader("Voyage")
@@ -87,7 +129,7 @@ else:
     src = (b.number_input("Start lon", value=slon, format="%.4f", key="slon"),
            a.number_input("Start lat", value=slat, format="%.4f", key="slat"))
 
-dst_mode = sb.radio("Destination", ["Another ship", "Port", "Coordinates"], index=2 if picked_dst else 0,
+dst_mode = sb.radio("Destination", ["Another ship", "Port", "Coordinates"], index=2 if picked_dst else 1,
                     horizontal=True, key="dst_mode")
 others = [i for i in ids if i != ship_id]
 if dst_mode == "Another ship" and others:
@@ -123,12 +165,13 @@ with sb.expander("Safety rules"):
 
 results = sb.container()
 
+# Same layers as UKC what-if
 sb.subheader("Layers")
-show_areas = sb.checkbox("Sailable area", value=True, key="rareas")
-opacity = sb.slider("Area opacity", 0.1, 1.0, 0.45, 0.05, disabled=not show_areas, key="ropac")
-show_contours = sb.checkbox("Bathymetry contours", value=False, key="rcont")
-show_waves = sb.checkbox("Wave drift (animated)", value=False, key="rwaves")
-show_ships = sb.checkbox("Other ships", value=True, key="rships")
+show_ukc = sb.checkbox("UKC colours", value=True, key="rukc")
+opacity = sb.slider("UKC opacity", 0.1, 1.0, 0.65, 0.05, disabled=not show_ukc, key="rukcop")
+show_contours = sb.checkbox("Bathymetry contours", value=True, key="rcont")
+show_waves = sb.checkbox("Wave drift (animated)", value=True, key="rwaves")
+show_ships = sb.checkbox("All ships (coloured by their own UKC)", value=True, key="rships")
 
 
 # ---------- Plan (cached: same inputs give an instant answer) ----------
@@ -140,14 +183,14 @@ def cached_plan(_grid, grid_key, src, dst, water_level, teff, beam, width_factor
                       preference=preference, pad_km=pad_km)
 
 
-# r = cached_plan(grid, grid.bounds(), src, dst, water_level, round(teff, 3), beam, width_factor,
+# r = cached_plan(grid, grid.bounds(), src, dst, WATER_LEVEL, round(teff, 3), beam, width_factor,
 #                 side_margin, min_ukc, preference, pad_km)
 
 # Widen the corridor automatically when land or shallows block every route inside it
 gw, gs, ge, gn = grid.bounds()
 used_pad = pad_km
 while True:
-    r = cached_plan(grid, grid.bounds(), src, dst, water_level, round(teff, 3), beam, width_factor,
+    r = cached_plan(grid, grid.bounds(), src, dst, WATER_LEVEL, round(teff, 3), beam, width_factor,
                     side_margin, min_ukc, preference, used_pad)
     w, s, e, n = r["box"]
     covers_all = w <= gw and s <= gs and e >= ge and n >= gn
@@ -163,8 +206,7 @@ with results:
     st.subheader("Route")
     if "error" in r:
         st.error(r["error"])
-        st.caption("Try a higher water level, a lower minimum UKC, a smaller width factor, "
-                   "or a wider search corridor.")
+        st.caption("Try a lower minimum UKC, a smaller width factor, or a wider search corridor.")
     else:
         m1, m2 = st.columns(2)
         m1.metric("Distance", f"{r['length_nm']:.1f} nm",
@@ -177,8 +219,7 @@ with results:
                   delta_color="off")
         m4.metric("Lowest UKC", f"{r['min_ukc']:.0f}%", delta=f"min depth {r['min_h']:.1f} m",
                   delta_color="off")
-        if use_squat:
-            st.caption(f"Draft {draft:.2f} m + squat {squat:.2f} m at {speed:.1f} kn = {teff:.2f} m.")
+        st.caption(f"Draft {draft:.2f} m + squat {squat:.2f} m at {speed:.1f} kn = {teff:.2f} m.")
         st.caption(f"Needs {r['clear_need']:.0f} m clear water each side of the track. "
                    f"Grid cells are about {r['cell_m']:.0f} m, so narrower channels can't be resolved.")
         for snap in r["snaps"]:
@@ -214,22 +255,30 @@ with results:
                                file_name=f"route_{ship_id}.csv", mime="text/csv")
     st.divider()
 
-# ---------- Map payload ----------
-payload = {"maxBounds": map_limits(grid, ships), "fitBounds": [[r["box"][0], r["box"][1]], [r["box"][2], r["box"][3]]],
-           "viewKey": f"route|{ship_id}|{src}|{dst}|{pad_km}", "shipId": ship_id, "corridor": box_feature(r["box"]),
-           "src": src, "dst": dst, "dstLabel": dst_label, "bands": BANDS, "areas": AREAS,
-           "showAreas": show_areas, "opacity": opacity, "error": r.get("error"),
-           "contours": contour_layer(show_contours), "waves": wave_layer(show_waves), "image": None, "route": None, "ships": None,
-           "categories": JS_CATEGORIES, "game": None}
+# ---------- Map payload: the UKC what-if map, coloured over the whole map, plus the voyage ----------
+box = r["box"]
+payload = {"maxBounds": map_limits(grid, ships), "fitBounds": [[box[0], box[1]], [box[2], box[3]]],
+           "viewKey": f"route|{ship_id}|{src}|{dst}|{pad_km}",
+           "categories": JS_CATEGORIES, "teff": teff, "opacity": opacity, "showUkc": show_ukc,
+           "image": None, "detail": None, "stride": 1, "stats": None, "hover": None, "aoi": box_feature(box),
+           "contours": contour_layer(show_contours), "waves": wave_layer(show_waves),
+           "ships": ship_layer(ships, grid, WATER_LEVEL, ship_id, teff, everyone=show_ships),
+           # Sail planning's own layers (route_layer.html)
+           "shipId": ship_id, "src": src, "dst": dst, "dstLabel": dst_label, "bands": BANDS,
+           "error": r.get("error"), "route": None, "game": None}
 
-if show_areas and "classes" in r:
-    cls = r["classes"]
-    rgba = np.zeros(cls.shape + (4,), dtype=np.uint8)
-    for k, a in enumerate(AREAS, start=1):
-        rgba[cls == k] = (*hex_to_rgb(a["color"]), 255)
-    wn = r["win"]
-    payload["image"] = {"url": png_data_url(to_web_mercator(np.flipud(rgba), wn["s"], wn["n"])),
-                        "bounds": [[wn["s"], wn["w"]], [wn["n"], wn["e"]]]}
+if show_ukc:  # risk colours at this ship's draft plus squat: the whole map, sharper over the corridor
+    whole = ukc_area(grid, grid.bounds(), data_box(grid, ships), WATER_LEVEL, round(teff, 3))
+    near = ukc_area(grid, grid.bounds(), box, WATER_LEVEL, round(teff, 3))  # the analysis area, as in UKC what-if
+    payload["image"] = whole["image"] if whole else None
+    if near:
+        payload.update(stats=near["stats"], stride=near["stride"],
+                       detail=near["image"] if whole and near["stride"] < whole["stride"] else None)
+
+# Water depth in the corridor, on the cells the route search used: the hover readout and the Sail it game
+win = grid.window(*box, max_cells=MAX_CELLS)
+if win is not None:
+    payload["hover"] = depth_grid(win, WATER_LEVEL - win["z"])
 
 if "error" not in r:
     payload["route"] = {
@@ -245,18 +294,6 @@ if "error" not in r:
         "length_nm": r["length_nm"], "conf": r["conf_mean"], "conf_min": r["conf_min"],
         "min_ukc": r["min_ukc"], "hours": r["length_nm"] / speed, "speed": speed, "ship": ship_id, "teff": teff,
     }
-    # Water depth over the corridor, for the "water says" time and the plot-your-own-route game that
-    # run in the browser. Same window as the route search; decimetres as int16, -32768 = no data.
-    win = grid.window(*r["box"], max_cells=MAX_CELLS)
-    h = water_level - win["z"]
-    dm = np.where(np.isnan(h), -32768, np.round(np.clip(h, -3000, 3000) * 10)).astype("<i2")
-    payload["game"] = {"w": win["w"], "s": win["s"], "cell": win["cell"], "nx": int(h.shape[1]),
-                       "ny": int(h.shape[0]), "depth_dm": base64.b64encode(dm.tobytes()).decode(),
-                       "draft": draft, "cb": CB, "squat": use_squat, "speed": speed}
+    payload["game"] = {"draft": draft, "cb": CB, "speed": speed}
 
-if show_ships:
-    payload["ships"] = [{"id": s.id_ano, "lon": float(s.Longitude), "lat": float(s.Latitude),
-                         "statut": str(s.Statut_de_navigation), "draft": float(s.Tirant_d_eau)}
-                        for s in ships.itertuples() if s.id_ano != ship_id]
-
-render_map("route_template.html", payload)
+render_map(payload, "route_layer.html")

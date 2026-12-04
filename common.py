@@ -10,8 +10,9 @@ import numpy as np
 import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image
+from scipy.spatial import cKDTree
 
-from ukc import CATEGORIES, NO_DATA_COLOR, BathyGrid
+from ukc import CAT_RGB, CATEGORIES, NO_DATA_COLOR, BathyGrid, classify, classify_depth, ukc_percent
 
 DATA = os.getenv("DATA_DIR", "/app/data")
 SHIPS_CSV = os.getenv("CSV_PATH", f"{DATA}/ship_to_daftvalues.csv")
@@ -19,6 +20,10 @@ CONTOURS_JSON = f"{DATA}/contours.json"
 WAVES_CSV = f"{DATA}/wave_interpolated.csv"
 GRID_NPY, GRID_META = f"{DATA}/bathy_grid.npy", f"{DATA}/bathy_grid.json"
 HERE = Path(__file__).parent
+
+MAX_IMAGE_CELLS = 3_000_000   # UKC colours are thinned above this (the whole map comes out at about 600 m a pixel)
+MAX_HOVER_CELLS = 250_000     # per-cell depths for the hover readout are sent only below this
+WAVE_REACH_DEG = 0.1          # no wave point this close means no wave data here (as in the wave layer's click readout)
 
 FULLSCREEN_CSS = """
 <style>
@@ -37,9 +42,16 @@ FULLSCREEN_CSS = """
 # ---------- Loading (cached) ----------
 @st.cache_data
 def load_ships(path):
+    """Ships with a position, keeping only those the maps show: near wave data and inside the map area."""
     df = pd.read_csv(path)
     df = df.dropna(subset=["Latitude", "Longitude"]).copy()
     df["id_ano"] = df["id_ano"].astype(str)
+    waves = wave_area()
+    if waves is not None:
+        dist, _ = waves["tree"].query(_on_sphere(df["Longitude"], df["Latitude"]))
+        w, s, e, n = waves["box"]
+        df = df[(dist <= 2 * np.sin(np.radians(WAVE_REACH_DEG) / 2))  # chord length for that angle
+                & df["Longitude"].between(w, e) & df["Latitude"].between(s, n)]
     return df.sort_values("id_ano").reset_index(drop=True)
 
 
@@ -80,6 +92,39 @@ def wave_layer(show):
     return None
 
 
+def _on_sphere(lon, lat):
+    """Unit vectors, so distances in a KD-tree follow the angle between points."""
+    lon, lat = np.radians(np.asarray(lon, dtype=float)), np.radians(np.asarray(lat, dtype=float))
+    return np.c_[np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
+
+
+@st.cache_resource
+def wave_area():
+    """Where there is wave data: a KD-tree of the wave points, and the lon/lat box of the points that also have
+    depth data under them (the few off the depth grid, such as those in the Mediterranean, would stretch the
+    map over areas with no UKC colours). None without the file."""
+    if not os.path.exists(WAVES_CSV):
+        return None
+    pts = np.asarray(load_waves(WAVES_CSV))  # lat, lon, speed, direction
+    lat, lon = pts[:, 0], pts[:, 1]
+    grid = load_grid()
+    on_grid = ~np.isnan(grid.sample(lon, lat)) if grid is not None else np.ones(len(pts), dtype=bool)
+    lon_in, lat_in = (lon[on_grid], lat[on_grid]) if on_grid.any() else (lon, lat)
+    return {"tree": cKDTree(_on_sphere(lon, lat)),
+            "box": (float(lon_in.min()), float(lat_in.min()), float(lon_in.max()), float(lat_in.max()))}
+
+
+def data_box(grid, ships):
+    """The area the maps show, as (w, s, e, n): where there are both waves and depths, else the depth grid,
+    else the ships."""
+    waves = wave_area()
+    if waves is not None:
+        return waves["box"]
+    if grid is not None:
+        return grid.bounds()
+    return (ships["Longitude"].min(), ships["Latitude"].min(), ships["Longitude"].max(), ships["Latitude"].max())
+
+
 # Categories for the browser; infinite ends become large numbers for JSON
 JS_CATEGORIES = [{**c, "lo": max(c["lo"], -1e9), "hi": min(c["hi"], 1e9)} for c in CATEGORIES]
 
@@ -98,8 +143,6 @@ def cat_color(i):
     return CATEGORIES[i]["color"] if i >= 0 else NO_DATA_COLOR
 
 
-
-
 def require_ships():
     if not os.path.exists(SHIPS_CSV):
         st.error(f"Ship file not found at {SHIPS_CSV}. Put ship_to_daftvalues.csv in the data folder and rebuild.")
@@ -113,15 +156,11 @@ def contour_layer(show):
     return None
 
 
-def map_limits(grid, ships, pad=0.05):
-    """Hard pan limit: bathymetry extent plus all ships."""
-    if grid is not None:
-        gw, gs, ge, gn = grid.bounds()
-    else:
-        gw, gs, ge, gn = (ships["Longitude"].min(), ships["Latitude"].min(),
-                          ships["Longitude"].max(), ships["Latitude"].max())
-    return [[min(gw, ships["Longitude"].min()) - pad, min(gs, ships["Latitude"].min()) - pad],
-            [max(ge, ships["Longitude"].max()) + pad, max(gn, ships["Latitude"].max()) + pad]]
+def map_limits(grid, ships):
+    """Hard pan and zoom limit, [[w, s], [e, n]]: the data area, so the map never shows where there is no data.
+    load_ships keeps only the ships inside it."""
+    w, s, e, n = data_box(grid, ships)
+    return [[w, s], [e, n]]
 
 
 def box_feature(box):
@@ -130,9 +169,69 @@ def box_feature(box):
         "type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}}
 
 
-def render_map(template_name, payload, height=900):
-    template = (HERE / template_name).read_text()
-    html = template.replace("__WAVE_LAYER__", (HERE / "wave_layer.html").read_text())
+# ---------- Map layers shared by both pages ----------
+def depth_grid(win, h):
+    """Water depth per cell for the browser (hover readout, Sail it game): decimetres as little-endian
+    int16 in base64, -32768 where there is no data."""
+    dm = np.where(np.isnan(h), -32768, np.round(np.clip(h, -3000, 3000) * 10)).astype("<i2")
+    return {"w": win["w"], "s": win["s"], "cell": win["cell"], "nx": int(h.shape[1]), "ny": int(h.shape[0]),
+            "depth_dm": base64.b64encode(dm.tobytes()).decode()}
+
+
+@st.cache_data(max_entries=16, show_spinner="Colouring the map by UKC...")
+def ukc_area(_grid, grid_key, box, water_level, teff):
+    """UKC inside a lon/lat box at effective draft teff: the colour overlay, the share of water in each
+    category, the lowest UKC, and depth per cell for the hover readout (small boxes only).
+    None when the box misses the grid. grid_key stands in for the grid in the cache key."""
+    win = _grid.window(*box, max_cells=MAX_IMAGE_CELLS)
+    if win is None:
+        return None
+    h = water_level - win["z"]
+    cat = classify_depth(h, teff)
+    wet = cat >= 0
+    rgba = np.zeros(cat.shape + (4,), dtype=np.uint8)
+    rgba[wet, :3] = CAT_RGB[cat[wet]]
+    rgba[wet, 3] = 255
+    counts = np.bincount(cat[wet], minlength=len(CATEGORIES))  # wet cells in each category
+    return {"image": {"url": png_data_url(to_web_mercator(np.flipud(rgba), win["s"], win["n"])),  # row 0 = north
+                      "bounds": [[win["s"], win["w"]], [win["n"], win["e"]]]},
+            "stride": win["stride"],
+            "stats": {c["name"]: float(n) / counts.sum() * 100 for c, n in zip(CATEGORIES, counts)} if wet.any() else None,
+            "min_ukc": float(ukc_percent(h[wet].min(), teff)) if wet.any() else None,
+            "hover": depth_grid(win, h) if h.size <= MAX_HOVER_CELLS else None}
+
+
+def ship_layer(ships, grid, water_level, selected, selected_draft, everyone=True):
+    """Ships as GeoJSON points coloured by their UKC at their own recorded draft. The selected ship uses
+    the draft set in the sidebar and is drawn last, on top; with everyone=False it is the only one."""
+    lon, lat = ships["Longitude"].to_numpy(dtype=float), ships["Latitude"].to_numpy(dtype=float)
+    hs = water_level - grid.sample(lon, lat) if grid is not None else np.full(len(ships), np.nan)
+    sel = (ships["id_ano"] == selected).to_numpy()
+    drafts = np.where(sel, selected_draft, pd.to_numeric(ships["Tirant_d_eau"], errors="coerce").to_numpy())
+    with np.errstate(invalid="ignore", divide="ignore"):
+        uk = np.where((hs > 0) & (drafts > 0), ukc_percent(hs, drafts), np.nan)
+    cats = classify(uk)
+    nan_none = lambda v, d: None if np.isnan(v) else round(float(v), d)
+    feats = []
+    for i, r in enumerate(ships.itertuples(index=False)):
+        if not (everyone or sel[i]):
+            continue
+        feats.append({"type": "Feature",
+                      "geometry": {"type": "Point", "coordinates": [float(lon[i]), float(lat[i])]},
+                      "properties": {"id": r.id_ano, "statut": str(r.Statut_de_navigation),
+                                     "draft": nan_none(drafts[i], 2), "h": nan_none(hs[i], 2),
+                                     "ukc": nan_none(uk[i], 1), "category": cat_name(int(cats[i])),
+                                     "color": cat_color(int(cats[i])), "selected": bool(sel[i])}})
+    feats.sort(key=lambda f: f["properties"]["selected"])  # selected ship drawn last, on top
+    return {"type": "FeatureCollection", "features": feats}
+
+
+def render_map(payload, page_layer=None, height=900):
+    """The map both pages share (map_template.html), with the wave layer and, if given, a page's own
+    layers (an HTML file of styles, elements and script that runs on top of the shared map)."""
+    html = (HERE / "map_template.html").read_text()
+    html = html.replace("__WAVE_LAYER__", (HERE / "wave_layer.html").read_text())
+    html = html.replace("__PAGE_LAYER__", (HERE / page_layer).read_text() if page_layer else "")
     html = html.replace("__DATA__", json.dumps(payload, separators=(",", ":")).replace("</", "<\\/"))
     components.html(html, height=height)
 
