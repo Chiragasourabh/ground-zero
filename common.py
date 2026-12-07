@@ -14,12 +14,12 @@ from scipy.spatial import cKDTree
 
 from ukc import CAT_RGB, CATEGORIES, NO_DATA_COLOR, BathyGrid, classify, classify_depth, ukc_percent
 
-DATA = os.getenv("DATA_DIR", "/app/data")
+HERE = Path(__file__).parent
+DATA = os.getenv("DATA_DIR", str(HERE / "data"))
 SHIPS_CSV = os.getenv("CSV_PATH", f"{DATA}/ship_to_daftvalues.csv")
 CONTOURS_JSON = f"{DATA}/contours.json"
 WAVES_CSV = f"{DATA}/wave_interpolated.csv"
 GRID_NPY, GRID_META = f"{DATA}/bathy_grid.npy", f"{DATA}/bathy_grid.json"
-HERE = Path(__file__).parent
 
 MAX_IMAGE_CELLS = 3_000_000   # UKC colours are thinned above this (the whole map comes out at about 600 m a pixel)
 MAX_HOVER_CELLS = 250_000     # per-cell depths for the hover readout are sent only below this
